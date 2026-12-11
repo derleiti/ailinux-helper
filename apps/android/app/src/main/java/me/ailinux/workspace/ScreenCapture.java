@@ -10,6 +10,7 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Base64;
@@ -43,20 +44,19 @@ final class ScreenCapture {
     private MediaProjection projection;
     private VirtualDisplay virtualDisplay;
     private ImageReader reader;
+    private ImageReader inFlightReader;
     private int width;
     private int height;
     private int densityDpi;
 
     private boolean liveVision = true;
-    private boolean forceNextFrame = true;
+    private final LiveVisionFrameState frames = new LiveVisionFrameState();
     private int maxEdge = DEFAULT_MAX_EDGE;
     private int jpegQuality = DEFAULT_JPEG_QUALITY;
     private double idleFps = DEFAULT_IDLE_FPS;
     private double activeFps = DEFAULT_ACTIVE_FPS;
     private long boostUntilMs = 0L;
-    private long lastEncodedMs = 0L;
-    private long frameId = 0L;
-    private long sceneId = 0L;
+
     private long latestTimestampMs = 0L;
     private long latestHash = Long.MIN_VALUE;
     private int latestWidth = 0;
@@ -97,6 +97,13 @@ final class ScreenCapture {
         projection = next;
         final MediaProjection ownedProjection = next;
         projection.registerCallback(new MediaProjection.Callback() {
+            @Override public void onCapturedContentResize(int newWidth, int newHeight) {
+                synchronized (ScreenCapture.this) {
+                    if (projection != ownedProjection || !isReady()) return;
+                    resizeDisplayLocked(newWidth, newHeight);
+                }
+            }
+
             @Override public void onStop() {
                 synchronized (ScreenCapture.this) {
                     if (projection != ownedProjection) return;
@@ -124,36 +131,78 @@ final class ScreenCapture {
             throw new IllegalStateException("could not create screen capture display");
         }
         liveVision = true;
-        forceNextFrame = true;
+        frames.requestFrame();
         boostUntilMs = System.currentTimeMillis() + ACTIVE_BURST_MS;
+    }
+
+    private void resizeDisplayLocked(int newWidth, int newHeight) {
+        if (Build.VERSION.SDK_INT < 34 || newWidth <= 0 || newHeight <= 0
+                || (width == newWidth && height == newHeight)) return;
+        ImageReader replacement = null;
+        boolean resized = false;
+        try {
+            replacement = ImageReader.newInstance(newWidth, newHeight, PixelFormat.RGBA_8888, 3);
+            replacement.setOnImageAvailableListener(this::onImageAvailable, handler);
+            virtualDisplay.resize(newWidth, newHeight, densityDpi);
+            resized = true;
+            virtualDisplay.setSurface(replacement.getSurface());
+            ImageReader old = reader;
+            reader = replacement;
+            replacement = null;
+            width = newWidth;
+            height = newHeight;
+            frames.invalidate(liveVision);
+            latestJpeg = null;
+            latestTimestampMs = 0L;
+            latestWidth = latestHeight = 0;
+            latestHash = Long.MIN_VALUE;
+            notifyAll();
+            releaseReaderLocked(old);
+        } catch (Exception error) {
+            if (resized) {
+                try {
+                    virtualDisplay.resize(width, height, densityDpi);
+                    virtualDisplay.setSurface(reader.getSurface());
+                } catch (Exception rollbackError) {
+                    frames.recordError(rollbackError);
+                }
+            }
+            frames.recordError(error);
+        } finally {
+            closeReader(replacement);
+        }
     }
 
     private void onImageAvailable(ImageReader source) {
         Image image = null;
+        long generation = -1L;
         try {
-            image = source.acquireLatestImage();
-            if (image == null) return;
-
             final long now = System.currentTimeMillis();
+            final int edge;
+            final int quality;
             synchronized (this) {
                 if (source != reader || !isReady()) return;
-                if (!liveVision && !forceNextFrame) return;
+                generation = frames.generation();
+                // Acquire even when throttled so the ImageReader queue can drain.
+                image = source.acquireLatestImage();
+                if (image == null) return;
+                inFlightReader = source;
                 long interval = frameIntervalMs(now < boostUntilMs ? activeFps : idleFps);
-                if (!forceNextFrame && lastEncodedMs > 0 && now - lastEncodedMs < interval) return;
-                forceNextFrame = false;
-                lastEncodedMs = now;
+                if (!frames.begin(liveVision, now, interval)) return;
+                edge = maxEdge;
+                quality = jpegQuality;
             }
 
-            EncodedFrame encoded = encodeJpeg(image);
+            EncodedFrame encoded = encodeJpeg(image, edge, quality);
             CRC32 crc = new CRC32();
             crc.update(encoded.bytes);
             long hash = crc.getValue();
 
             synchronized (this) {
+                if (source != reader || !isReady() || !frames.isCurrent(generation)) return;
                 boolean changed = latestJpeg == null || hash != latestHash ||
                         latestWidth != encoded.width || latestHeight != encoded.height;
-                frameId++;
-                if (changed) sceneId++;
+                if (!frames.publish(generation, now, changed)) return;
                 latestHash = hash;
                 latestJpeg = encoded.bytes;
                 latestWidth = encoded.width;
@@ -161,14 +210,27 @@ final class ScreenCapture {
                 latestTimestampMs = now;
                 notifyAll();
             }
-        } catch (Exception ignored) {
-            // A dropped frame must never tear down the MediaProjection session.
+        } catch (Exception error) {
+            synchronized (this) {
+                if (source == reader && isReady() && frames.isCurrent(generation)) {
+                    frames.recordError(error);
+                }
+            }
         } finally {
-            if (image != null) image.close();
+            if (image != null) {
+                synchronized (this) {
+                    try { image.close(); } finally {
+                        inFlightReader = null;
+                        if (source != reader) closeReader(source);
+                    }
+                }
+            }
         }
     }
 
-    private EncodedFrame encodeJpeg(Image image) throws Exception {
+    private EncodedFrame encodeJpeg(Image image, int edge, int quality) throws Exception {
+        final int width = image.getWidth();
+        final int height = image.getHeight();
         Image.Plane plane = image.getPlanes()[0];
         ByteBuffer buffer = plane.getBuffer();
         int pixelStride = plane.getPixelStride();
@@ -180,12 +242,6 @@ final class ScreenCapture {
             padded.copyPixelsFromBuffer(buffer);
             Bitmap cropped = paddedWidth == width ? padded : Bitmap.createBitmap(padded, 0, 0, width, height);
             try {
-                int edge;
-                int quality;
-                synchronized (this) {
-                    edge = maxEdge;
-                    quality = jpegQuality;
-                }
                 double scale = Math.min(1.0, (double) edge / (double) Math.max(width, height));
                 int outWidth = Math.max(1, (int) Math.round(width * scale));
                 int outHeight = Math.max(1, (int) Math.round(height * scale));
@@ -213,7 +269,7 @@ final class ScreenCapture {
 
     synchronized void noteInteraction() {
         boostUntilMs = System.currentTimeMillis() + ACTIVE_BURST_MS;
-        forceNextFrame = true;
+        frames.requestFrame();
     }
 
     synchronized JSONObject visionStart(JSONObject args) throws Exception {
@@ -225,13 +281,16 @@ final class ScreenCapture {
             if (args.has("active_fps")) activeFps = clamp(args.optDouble("active_fps", activeFps), 1.0, 20.0);
         }
         liveVision = true;
-        forceNextFrame = true;
+        frames.invalidate(true);
+        notifyAll();
         boostUntilMs = System.currentTimeMillis() + ACTIVE_BURST_MS;
         return visionStatus();
     }
 
     synchronized JSONObject visionStop() throws Exception {
         liveVision = false;
+        frames.invalidate(false);
+        notifyAll();
         return visionStatus();
     }
 
@@ -241,8 +300,8 @@ final class ScreenCapture {
                 .put("ok", true)
                 .put("active", isReady() && liveVision)
                 .put("capture_ready", isReady())
-                .put("frame_id", frameId)
-                .put("scene_id", sceneId)
+                .put("frame_id", frames.frameId())
+                .put("scene_id", frames.sceneId())
                 .put("frame_age_ms", latestTimestampMs == 0 ? JSONObject.NULL : Math.max(0, now - latestTimestampMs))
                 .put("width", latestWidth)
                 .put("height", latestHeight)
@@ -253,6 +312,8 @@ final class ScreenCapture {
                 .put("max_edge", maxEdge)
                 .put("idle_fps", idleFps)
                 .put("active_fps", activeFps)
+                .put("encode_errors", frames.errorCount())
+                .put("last_error", frames.lastError() == null ? JSONObject.NULL : frames.lastError())
                 .put("burst", now < boostUntilMs)
                 .put("source", "android-mediaprojection-live-vision");
     }
@@ -265,21 +326,24 @@ final class ScreenCapture {
         synchronized (this) {
             if (!isReady()) throw new IllegalStateException("display observation is not active");
             if (!liveVision) throw new IllegalStateException("live vision is stopped; call vision_start first");
-            if (latestJpeg == null) forceNextFrame = true;
+            final MediaProjection observedProjection = projection;
+            if (latestJpeg == null || (waitMs > 0 && after >= frames.frameId())) frames.requestFrame();
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs);
-            while ((latestJpeg == null || (after >= 0 && frameId <= after)) && waitMs > 0) {
+            while ((latestJpeg == null || (after >= 0 && frames.frameId() <= after)) && waitMs > 0) {
                 long remainingNs = deadline - System.nanoTime();
                 if (remainingNs <= 0) break;
                 long remainingMs = Math.max(1, TimeUnit.NANOSECONDS.toMillis(remainingNs));
                 wait(remainingMs);
+                checkObservationLocked(observedProjection);
             }
             if (latestJpeg == null) {
-                forceNextFrame = true;
+                frames.requestFrame();
                 long fallbackDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(800);
                 while (latestJpeg == null) {
                     long remainingNs = fallbackDeadline - System.nanoTime();
                     if (remainingNs <= 0) break;
                     wait(Math.max(1, TimeUnit.NANOSECONDS.toMillis(remainingNs)));
+                    checkObservationLocked(observedProjection);
                 }
             }
             if (latestJpeg == null) throw new IllegalStateException("live vision has not produced a frame yet");
@@ -287,31 +351,43 @@ final class ScreenCapture {
         }
     }
 
+    private void checkObservationLocked(MediaProjection observedProjection) {
+        if (projection != observedProjection || !isReady() || !liveVision)
+            throw new IllegalStateException("live vision session changed while waiting for a frame");
+    }
+
     JSONObject screenshot() throws Exception {
         synchronized (this) {
             if (!isReady()) throw new IllegalStateException("display observation is not active");
-            long age = latestTimestampMs == 0 ? Long.MAX_VALUE : System.currentTimeMillis() - latestTimestampMs;
-            if (latestJpeg == null || age > 1000) {
-                forceNextFrame = true;
+            final MediaProjection observedProjection = projection;
+            if (latestJpeg == null || LiveVisionFrameState.isStale(latestTimestampMs, System.currentTimeMillis())) {
+                frames.requestFrame();
                 long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1200);
-                while ((latestJpeg == null || System.currentTimeMillis() - latestTimestampMs > 1000)) {
+                while (latestJpeg == null || LiveVisionFrameState.isStale(latestTimestampMs, System.currentTimeMillis())) {
                     long remainingNs = deadline - System.nanoTime();
                     if (remainingNs <= 0) break;
                     wait(Math.max(1, TimeUnit.NANOSECONDS.toMillis(remainingNs)));
+                    if (projection != observedProjection || !isReady())
+                        throw new IllegalStateException("screen capture session changed while waiting for a frame");
+                    if (latestJpeg == null || LiveVisionFrameState.isStale(latestTimestampMs, System.currentTimeMillis()))
+                        frames.requestFrame();
                 }
             }
             if (latestJpeg == null) throw new IllegalStateException("screen capture returned no frame");
-            return frameJson(true, -1L).put("fallback", true);
+            JSONObject result = frameJson(true, -1L);
+            return result.put("fallback", result.getBoolean("stale"));
         }
     }
 
     private JSONObject frameJson(boolean visual, long afterFrameId) throws Exception {
-        long age = latestTimestampMs == 0 ? -1 : Math.max(0, System.currentTimeMillis() - latestTimestampMs);
+        long now = System.currentTimeMillis();
+        long age = latestTimestampMs == 0 ? -1 : Math.max(0, now - latestTimestampMs);
         JSONObject out = new JSONObject()
                 .put("ok", true)
-                .put("frame_id", frameId)
-                .put("scene_id", sceneId)
-                .put("changed", afterFrameId < 0 || frameId > afterFrameId)
+                .put("frame_id", frames.frameId())
+                .put("scene_id", frames.sceneId())
+                .put("changed", frames.changedSince(afterFrameId))
+                .put("stale", LiveVisionFrameState.isStale(latestTimestampMs, now))
                 .put("timestamp_ms", latestTimestampMs)
                 .put("frame_age_ms", age)
                 .put("width", latestWidth)
@@ -350,10 +426,25 @@ final class ScreenCapture {
             try { virtualDisplay.release(); } catch (Exception ignored) { }
             virtualDisplay = null;
         }
-        if (reader != null) {
-            try { reader.setOnImageAvailableListener(null, null); } catch (Exception ignored) { }
-            try { reader.close(); } catch (Exception ignored) { }
-            reader = null;
+        ImageReader old = reader;
+        reader = null;
+        releaseReaderLocked(old);
+    }
+
+    private void releaseReaderLocked(ImageReader source) {
+        // ImageReader.close invalidates acquired Image buffers. Let the encoder
+        // release its image first; its finally block closes the retired reader.
+        if (source != null && source == inFlightReader) {
+            try { source.setOnImageAvailableListener(null, null); } catch (Exception ignored) { }
+        } else {
+            closeReader(source);
+        }
+    }
+
+    private static void closeReader(ImageReader source) {
+        if (source != null) {
+            try { source.setOnImageAvailableListener(null, null); } catch (Exception ignored) { }
+            try { source.close(); } catch (Exception ignored) { }
         }
     }
 
@@ -363,10 +454,8 @@ final class ScreenCapture {
         latestHeight = 0;
         latestTimestampMs = 0L;
         latestHash = Long.MIN_VALUE;
-        lastEncodedMs = 0L;
-        frameId = 0L;
-        sceneId = 0L;
-        forceNextFrame = true;
+        frames.reset();
+        notifyAll();
     }
 
     private static long frameIntervalMs(double fps) {

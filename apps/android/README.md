@@ -21,3 +21,15 @@ cd apps/android
 ```
 
 Release automation publishes `AILinux-Workspace-latest.apk` into `releases/android/` for the backend download route.
+
+## Live Vision frame semantics
+
+`frame_id` identifies successful captures; `scene_id` advances when the encoded
+image changes. With `after_frame_id`, `changed` indicates whether a scene
+change occurred after that capture. Without it, `changed` describes the latest
+capture relative to its predecessor. `stale` indicates a frame older than one
+second; screenshot `fallback` is true only when returning a stale cached frame.
+`vision_status` includes `encode_errors` and a sanitized `last_error` type.
+Pausing preserves the cache and still allows explicitly requested screenshots.
+Android 14+ captured-content resize callbacks resize the virtual display and
+replace its reader; encoding uses the actual image dimensions on all versions.
