@@ -70,23 +70,32 @@ def key_sequence(keys):
 
 def send_keys(keys):
     sequence = key_sequence(keys)  # Validate the entire sequence before emitting input.
+    handle = ensure_session()
     held = []
+    failed = False
     try:
         for ks, modifier in sequence:
             if modifier and ks in held:
                 continue
             held.append(ks)
-            key_event(ks, STATE_PRESSED)
+            key_event(ks, STATE_PRESSED, handle=handle)
             if not modifier:
-                key_event(ks, STATE_RELEASED)
+                key_event(ks, STATE_RELEASED, handle=handle)
                 held.pop()
+    except BaseException:
+        failed = True
+        raise
     finally:
-        # Attempt every release even if one D-Bus call fails.
+        # Release only on the already-authorized session, never reopen consent.
+        release_error = None
         for ks in reversed(held):
             try:
-                key_event(ks, STATE_RELEASED)
-            except Exception:
-                pass
+                key_event(ks, STATE_RELEASED, handle=handle)
+            except Exception as exc:
+                if release_error is None:
+                    release_error = exc
+        if release_error is not None and not failed:
+            raise release_error
 
 
 def scroll_delta(value):
@@ -199,8 +208,10 @@ def pointer_to(x, y):
     notify(portal.NotifyPointerMotion, dbus.Double(float(x)), dbus.Double(float(y)))
 
 
-def key_event(keysym, state):
-    notify(portal.NotifyKeyboardKeysym, dbus.Int32(int(keysym)), dbus.UInt32(state))
+def key_event(keysym, state, *, handle=None):
+    if handle is None:
+        handle = ensure_session()
+    portal.NotifyKeyboardKeysym(handle, dbus.Dictionary({}, signature="sv"), dbus.Int32(int(keysym)), dbus.UInt32(state))
 
 
 def type_text(text):
