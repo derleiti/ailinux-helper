@@ -369,6 +369,8 @@ final class ScreenCapture {
                     wait(Math.max(1, TimeUnit.NANOSECONDS.toMillis(remainingNs)));
                     if (projection != observedProjection || !isReady())
                         throw new IllegalStateException("screen capture session changed while waiting for a frame");
+                    if (latestJpeg == null || LiveVisionFrameState.isStale(latestTimestampMs, System.currentTimeMillis()))
+                        frames.requestFrame();
                 }
             }
             if (latestJpeg == null) throw new IllegalStateException("screen capture returned no frame");
