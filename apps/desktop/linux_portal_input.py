@@ -5,20 +5,12 @@ JSON lines on stdin -> JSON lines on stdout.  The XDG portal owns the actual
 permission prompt and session; the helper never opens /dev/uinput directly.
 """
 import json
+import math
 import os
 import sys
 import time
 import uuid
 
-try:
-    import dbus
-    import dbus.mainloop.glib
-    from gi.repository import GLib
-except Exception as exc:
-    print(json.dumps({"ready": False, "error": f"dbus/gi unavailable: {exc}"}), flush=True)
-    raise SystemExit(3)
-
-dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 BUS_NAME = "org.freedesktop.portal.Desktop"
 OBJ_PATH = "/org/freedesktop/portal/desktop"
 IFACE = "org.freedesktop.portal.RemoteDesktop"
@@ -36,10 +28,75 @@ KEYSYM = {
     "home": 0xFF50, "end": 0xFF57, "pageup": 0xFF55, "pagedown": 0xFF56,
 }
 
-bus = dbus.SessionBus()
-portal_obj = bus.get_object(BUS_NAME, OBJ_PATH)
-portal = dbus.Interface(portal_obj, IFACE)
+# Initialized only by the bridge entry point, so input translation is testable
+# without connecting to a real desktop or requesting portal consent.
+dbus = GLib = bus = portal = None
 session_handle = None
+
+MODIFIERS = {
+    "ctrl": 0xFFE3, "control": 0xFFE3, "control_l": 0xFFE3,
+    "ctrl_l": 0xFFE3, "control_r": 0xFFE4, "ctrl_r": 0xFFE4,
+    "shift": 0xFFE1, "shift_l": 0xFFE1, "shift_r": 0xFFE2,
+    "alt": 0xFFE9, "alt_l": 0xFFE9, "alt_r": 0xFFEA,
+    "super": 0xFFEB, "super_l": 0xFFEB, "super_r": 0xFFEC,
+    "meta": 0xFFEB, "win": 0xFFEB,
+}
+
+
+def key_sequence(keys):
+    if not isinstance(keys, list) or not 1 <= len(keys) <= 16:
+        raise ValueError("keys must contain 1 to 16 key names")
+    names = []
+    for key in keys:
+        if not isinstance(key, str) or not key:
+            raise ValueError("invalid key name")
+        names.extend(key.split("+") if len(key) > 1 and "+" in key else [key])
+    if len(names) > 16:
+        raise ValueError("too many key names")
+    result = []
+    for name in names:
+        alias = name.lower()
+        if alias in MODIFIERS:
+            result.append((MODIFIERS[alias], True))
+        elif alias in KEYSYM:
+            result.append((KEYSYM[alias], False))
+        elif len(name) == 1:
+            cp = ord(name)
+            result.append((cp if cp <= 0xFF else 0x01000000 | cp, False))
+        else:
+            raise ValueError(f"unsupported key: {name}")
+    return result
+
+
+def send_keys(keys):
+    sequence = key_sequence(keys)  # Validate the entire sequence before emitting input.
+    held = []
+    try:
+        for ks, modifier in sequence:
+            if modifier and ks in held:
+                continue
+            held.append(ks)
+            key_event(ks, STATE_PRESSED)
+            if not modifier:
+                key_event(ks, STATE_RELEASED)
+                held.pop()
+    finally:
+        # Attempt every release even if one D-Bus call fails.
+        for ks in reversed(held):
+            try:
+                key_event(ks, STATE_RELEASED)
+            except Exception:
+                pass
+
+
+def scroll_delta(value):
+    if isinstance(value, bool):
+        raise ValueError("invalid scroll delta")
+    delta = float(value)
+    if not math.isfinite(delta):
+        raise ValueError("invalid scroll delta")
+    return max(-10000.0, min(10000.0, delta))
+
 
 
 def token(prefix):
@@ -128,9 +185,9 @@ def ensure_session():
     return session_handle
 
 
-def notify(method, *args):
+def notify(method, *args, finish=False):
     handle = ensure_session()
-    options = dbus.Dictionary({}, signature="sv")
+    options = dbus.Dictionary({"finish": dbus.Boolean(True)} if finish else {}, signature="sv")
     return method(handle, options, *args)
 
 
@@ -171,35 +228,42 @@ def handle(args):
             if index + 1 < count:
                 time.sleep(0.08)
     elif action == "scroll":
-        dx = float(args.get("delta_x") or 0)
-        dy = float(args.get("delta_y") or 0)
-        # Portal axis values are continuous; normalize huge UI wheel deltas.
-        notify(portal.NotifyPointerAxis, dbus.Double(dx / 120.0), dbus.Double(dy / 120.0))
+        dx = scroll_delta(args.get("delta_x", 0))
+        dy = scroll_delta(args.get("delta_y", 0))
+        # XDG smooth-scroll deltas use motion units, not wheel detents.
+        if dx or dy:
+            notify(portal.NotifyPointerAxis, dbus.Double(dx), dbus.Double(dy))
+            notify(portal.NotifyPointerAxis, dbus.Double(0), dbus.Double(0), finish=True)
     elif action == "type":
         type_text(str(args.get("text") or "")[:65536])
     elif action == "key":
-        keys = list(args.get("keys") or [])[:16]
-        if not keys:
-            raise ValueError("keys are required")
-        for name in keys:
-            text = str(name)
-            ks = KEYSYM.get(text.lower())
-            if ks is None:
-                if len(text) != 1:
-                    raise ValueError(f"unsupported key: {text}")
-                cp = ord(text)
-                ks = cp if cp <= 0xFF else (0x01000000 | cp)
-            key_event(ks, STATE_PRESSED)
-            key_event(ks, STATE_RELEASED)
+        send_keys(args.get("keys"))
     return {"ok": True, "action": action, "adapter": "xdg-remote-desktop-portal"}
 
 
-print(json.dumps({"ready": True, "adapter": "xdg-remote-desktop-portal"}), flush=True)
-for line in sys.stdin:
+def main():
+    global dbus, GLib, bus, portal
     try:
-        req = json.loads(line)
-        rid = req.get("id")
-        result = handle(req.get("args") or {})
-        print(json.dumps({"id": rid, "result": result}), flush=True)
+        import dbus
+        import dbus.mainloop.glib
+        from gi.repository import GLib
+        dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+        bus = dbus.SessionBus()
+        portal = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), IFACE)
     except Exception as exc:
-        print(json.dumps({"id": (req.get("id") if 'req' in locals() and isinstance(req, dict) else None), "error": str(exc)}), flush=True)
+        print(json.dumps({"ready": False, "error": f"portal initialization failed: {exc}"}), flush=True)
+        return 3
+    print(json.dumps({"ready": True, "adapter": "xdg-remote-desktop-portal"}), flush=True)
+    for line in sys.stdin:
+        req = None
+        try:
+            req = json.loads(line)
+            result = handle(req.get("args") or {})
+            print(json.dumps({"id": req.get("id"), "result": result}), flush=True)
+        except Exception as exc:
+            print(json.dumps({"id": req.get("id") if isinstance(req, dict) else None, "error": str(exc)}), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
