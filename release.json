@@ -4,121 +4,121 @@
   },
   "artifacts": {
     "android": {
-      "filename": "AILinux-Helper-2.90.38-android.apk",
+      "filename": "AILinux-Helper-2.90.42-android.apk",
       "media_type": "application/vnd.android.package-archive",
-      "sha256": "51d05ff9414155da9e9baa20a37a074b1a4c06d9c998dcc4ad53bace7367ebf0",
-      "size": 2212664,
-      "version": "2.90.38"
+      "sha256": "912c86a3fbf5f759ed6f356f56a45598022b28beba41c5861510881778c54c7b",
+      "size": 2214079,
+      "version": "2.90.42"
     },
     "android-arm64": {
-      "filename": "ailinux-helper-2.90.34-android-arm64",
+      "filename": "ailinux-helper-2.90.43-android-arm64",
       "media_type": "application/octet-stream",
-      "sha256": "121665a71b1d2e6bfade837b805a432fee3f647a10a2cfc93976b55b20f0689a",
+      "sha256": "a4ed84c5715fb2f9ec56748f19b2cca45bf26de5448149d04e689e03df712566",
       "size": 1769825,
-      "version": "2.90.34"
+      "version": "2.90.43"
     },
     "android-tv": {
-      "filename": "AILinux-Helper-2.90.38-android-tv.apk",
+      "filename": "AILinux-Helper-2.90.42-android-tv.apk",
       "media_type": "application/vnd.android.package-archive",
-      "sha256": "fb272052c8693d66ac7f6cce62fad8c5685a52e9c190c24d83b011d6f36b0521",
-      "size": 2216096,
-      "version": "2.90.38"
+      "sha256": "c1e9a31601c6684fab83f0e8ffb0c4b036c78ae59b4b4c10ad9ec12a6131d65e",
+      "size": 2217640,
+      "version": "2.90.42"
     },
     "arch": {
-      "filename": "ailinux-helper-capsule-2.90.34-1-x86_64.pkg.tar.zst",
+      "filename": "ailinux-helper-capsule-2.90.43-1-x86_64.pkg.tar.zst",
       "media_type": "application/zstd",
-      "sha256": "1096eb01187961e755a4f1e656032d8b19ad2610a23301668bc431a777b7d670",
-      "size": 707811,
-      "version": "2.90.34"
+      "sha256": "20b98b5b0ad21807baaf4a6eec1030b659352bbcf16939233af171ba3dc53da4",
+      "size": 708122,
+      "version": "2.90.43"
     },
     "freebsd": {
-      "filename": "ailinux-helper-2.90.34-freebsd-x86_64",
+      "filename": "ailinux-helper-2.90.43-freebsd-x86_64",
       "media_type": "application/octet-stream",
-      "sha256": "7ad6af013ad07753a3adfd094bdb690325dd97088af5e7f55d03ea1b8c6b6943",
-      "size": 9183426,
-      "version": "2.90.34"
+      "sha256": "e9db1b53154ce121fb14a906907f411866d2469706767c4aed0ae4ca43571e4e",
+      "size": 9212098,
+      "version": "2.90.43"
     },
     "ios": {
-      "filename": "ailinux-helper-2.90.34-ios-unsigned.ipa",
+      "filename": "ailinux-helper-2.90.43-ios-unsigned.ipa",
       "media_type": "application/octet-stream",
-      "sha256": "3c734f25f147bf5f9fdfd6463dc8948b4b8d74930358badd2ecb8fc61d9283a1",
-      "size": 7368651,
-      "version": "2.90.34"
+      "sha256": "1b5ce0e725191ae69f398b93ddffd3ce11b8447c055cd037a70b965c4521f0bf",
+      "size": 7399518,
+      "version": "2.90.43"
     },
     "ios-simulator": {
-      "filename": "ailinux-helper-2.90.34-ios-simulator.app.zip",
+      "filename": "ailinux-helper-2.90.43-ios-simulator.app.zip",
       "media_type": "application/zip",
-      "sha256": "f0e60ebab08c4ebab1cf8d7edc172b391007938ae27181aaf0d977d445457845",
-      "size": 7370455,
-      "version": "2.90.34"
+      "sha256": "79277bbf6fb7ab1593e980e529bb09689b2ae8f5aa133c3b68725af22846ea63",
+      "size": 7401446,
+      "version": "2.90.43"
     },
     "linux-appimage": {
-      "filename": "AILinux-Helper-2.90.41-linux-x86_64.AppImage",
+      "filename": "AILinux-Helper-2.90.43-linux-x86_64.AppImage",
       "media_type": "application/vnd.appimage",
-      "sha256": "8df6445d86370ea0993120ef60ecfcc6a10981ecffb25f0f8860a255a4de9231",
-      "size": 125015231,
-      "version": "2.90.41"
+      "sha256": "0ebf32072e514865ad5536e4421f9340c861948d8c1adf9fd68793727ecbdf94",
+      "size": 125141867,
+      "version": "2.90.43"
     },
     "linux-binary": {
-      "filename": "ailinux-helper-2.90.34-linux-x86_64",
+      "filename": "ailinux-helper-2.90.43-linux-x86_64",
       "media_type": "application/octet-stream",
-      "sha256": "6e7e25baf5f83316cc54f6223b69993c6383a85e60ed22303a873c9a5a596028",
-      "size": 9248952,
-      "version": "2.90.34"
+      "sha256": "3d03906fe64953fd2191d022b26ff61264026d865d530fd528cb71f2427c2b61",
+      "size": 9277624,
+      "version": "2.90.43"
     },
     "linux-deb": {
-      "filename": "AILinux-Helper-2.90.41-linux-amd64.deb",
+      "filename": "AILinux-Helper-2.90.43-linux-amd64.deb",
       "media_type": "application/vnd.debian.binary-package",
-      "sha256": "fa913a5fb6cfd098aa8a65fa638807cb73586b9626a56264fec51d5eaf324b94",
-      "size": 99374984,
-      "version": "2.90.41"
+      "sha256": "c77f1c3f5f3d10fc9b8bce1ae0c50410bde56b6b1702fb145874d00ff0ebcf0f",
+      "size": 99007076,
+      "version": "2.90.43"
     },
     "macos": {
-      "filename": "AILinux-Helper-2.90.34-mac-arm64.dmg",
+      "filename": "AILinux-Helper-2.90.43-mac-arm64.dmg",
       "media_type": "application/x-apple-diskimage",
-      "sha256": "43f14eea09653ff385ea1933863d42dcdbee7ce42a327a45bbd17858b95091eb",
-      "size": 127506839,
-      "version": "2.90.34"
+      "sha256": "20d0186f3fd847d2fd33a6e9b17528c3ba087c79977d56ef73aaa731a060c007",
+      "size": 128269285,
+      "version": "2.90.43"
     },
     "macos-pkg": {
-      "filename": "ailinux-helper-2.90.34-macos.pkg",
+      "filename": "ailinux-helper-2.90.43-macos.pkg",
       "media_type": "application/vnd.apple.installer+xml",
-      "sha256": "fd1cfb12ce5db02ff88a6af1a7c7091d953add5fbba20b2cff809a3c931c0982",
-      "size": 16387550,
-      "version": "2.90.34"
+      "sha256": "726e3e6e842aafa8b7d25b33824833133ec790e25c7b29fee65f91da5e218d13",
+      "size": 16446594,
+      "version": "2.90.43"
     },
     "macos-universal": {
-      "filename": "ailinux-helper-2.90.34-macos-universal",
+      "filename": "ailinux-helper-2.90.43-macos-universal",
       "media_type": "application/octet-stream",
-      "sha256": "91846c0db0cf25847d8ff19d613d8f5d7148218c8444e1dc5be7cf2a2b78fa78",
-      "size": 18546994,
-      "version": "2.90.34"
+      "sha256": "fff0b8f64b3d3708b866c7aaea208d23b93644e14a37b3a8b1d32fcaa5d54a19",
+      "size": 18612786,
+      "version": "2.90.43"
     },
     "openbsd": {
-      "filename": "ailinux-helper-2.90.34-openbsd-x86_64",
+      "filename": "ailinux-helper-2.90.43-openbsd-x86_64",
       "media_type": "application/octet-stream",
-      "sha256": "e8289e970cf32faa44d85f1ae174a4e6b1bd8520954bd8d395f1faeaaa77e359",
-      "size": 9204024,
-      "version": "2.90.34"
+      "sha256": "377a7b482dd63403c88976a6f3e8322af66974fed603c489abd4cbc315783649",
+      "size": 9232696,
+      "version": "2.90.43"
     },
     "windows": {
-      "filename": "AILinux-Helper-2.90.34-win-x64.exe",
+      "filename": "AILinux-Helper-2.90.43-win-x64.exe",
       "media_type": "application/vnd.microsoft.portable-executable",
-      "sha256": "66ebf31e7406ede530ce32c9926bb2fe2dfdecb96cff2be91f8c9e9ade0c9e5a",
-      "size": 111568739,
-      "version": "2.90.34"
+      "sha256": "7bbf6f5784825e82340014bfdb5b74174ed6fe306509675722a59cea6b7453a8",
+      "size": 111733974,
+      "version": "2.90.43"
     },
     "windows-capsule": {
-      "filename": "ailinux-helper-2.90.34-windows-x86_64.exe",
+      "filename": "ailinux-helper-2.90.43-windows-x86_64.exe",
       "media_type": "application/vnd.microsoft.portable-executable",
-      "sha256": "0ea5307e9ce22861ff56e07fa508beda36b76b9de37425c5ceacf02740f293b6",
-      "size": 9319424,
-      "version": "2.90.34"
+      "sha256": "38873d12f8395c406582b5bd7f79e653ff45baaaddd14bdd2452652c87f3b878",
+      "size": 9347584,
+      "version": "2.90.43"
     }
   },
-  "helper_version": "2.90.41",
+  "helper_version": "2.90.43",
   "schema_version": 1,
-  "source_tag": "linux-v2.90.41",
+  "source_tag": "v2.90.43",
   "webmcp": {
     "pyodide": {
       "base_path": "/v1/mcp/pyodide/v314.0.6/",
