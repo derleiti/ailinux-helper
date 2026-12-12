@@ -115,6 +115,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Compile and test Android helper
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :tvapp:assembleDebug :app:lintDebug :tvapp:lintDebug
+      - name: Compile and test Quest developer preview
+        run: ./gradlew --no-daemon :questapp:testDebugUnitTest :questapp:assembleDebug :questapp:lintDebug
+      - name: Upload Quest preview for on-device testing
+        uses: actions/upload-artifact@v7
+        with:
+          name: ailinux-helper-quest-preview
+          path: apps/android/questapp/build/outputs/apk/debug/questapp-debug.apk
+          if-no-files-found: error
       - name: Detect production signing for tagged releases
         id: signing
         if: startsWith(github.ref, 'refs/tags/v')
