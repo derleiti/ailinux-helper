@@ -40,6 +40,7 @@ final class AutoUpdater {
     static void check(Activity activity) { check(activity, false); }
 
     static void resume(Activity activity) {
+        if (!HelperEdition.allowsAutoUpdate(activity.getPackageName())) return;
         SharedPreferences prefs = activity.getSharedPreferences(PREFS, Activity.MODE_PRIVATE);
         if (!prefs.getBoolean(PENDING_PERMISSION, false)) return;
         if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) return;
@@ -48,6 +49,7 @@ final class AutoUpdater {
     }
 
     private static void check(Activity activity, boolean force) {
+        if (!HelperEdition.allowsAutoUpdate(activity.getPackageName())) return;
         if (!RUNNING.compareAndSet(false, true)) return;
         Request request = new Request.Builder().url(CATALOG).header("Cache-Control", "no-cache").build();
         HTTP.newCall(request).enqueue(new Callback() {

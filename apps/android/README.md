@@ -33,3 +33,45 @@ second; screenshot `fallback` is true only when returning a stale cached frame.
 Pausing preserves the cache and still allows explicitly requested screenshots.
 Android 14+ captured-content resize callbacks resize the virtual display and
 replace its reader; encoding uses the actual image dimensions on all versions.
+
+## Meta Quest 3 / 3S developer preview
+
+`questapp` shares the existing Android Java sources and resources with the
+phone and TV modules. Its distinct application ID is `me.ailinux.workspace.quest`.
+It opens as a resizable 2D Horizon OS panel, not an immersive VR activity.
+The preview is for developer sideloading, not Meta Horizon Store distribution.
+
+Build and check without touching existing installs:
+
+```sh
+./gradlew :questapp:testDebugUnitTest :questapp:assembleDebug :questapp:lintDebug
+```
+
+Pair manually from the app. No automatic APK update or shared phone deep-link
+handler is enabled for the preview. Screen sharing uses the same MediaProjection
+implementation and requires a real OS consent token. Remote input is never
+advertised without the existing user opt-in and ready Accessibility service;
+Horizon OS may not expose that service through its settings. Unsupported folder
+or capture pickers are reported instead of crashing. Do not modify secure
+system settings to bypass consent. Termux remains device-local and SSH is an
+independently authorized development connection.
+
+The next release requires `android-quest` as part of the complete platform matrix. Before publishing that release, verify
+on an actual headset: panel launch/resizing, one-time Share ID and resume,
+background/sleep behavior, MediaProjection scope and revocation, available input
+capabilities, and signing/upgrade compatibility. Store distribution, if pursued,
+requires a separate review of Meta's permissions and screen-sharing policies.
+
+The Horizon OS compositor can behave differently from Android when resizing or
+letterboxing a MediaProjection virtual display. Stop competing headset recording
+before testing; concurrent capture is not supported. The preview does not attempt
+to capture protected content or bypass operating-system restrictions. Validate
+Meta's screen-sharing policies before any public distribution of the feature.
+
+The Android CI job uploads `ailinux-helper-quest-preview` as a debug workflow
+artifact. Tagged signed releases build `AILinux-Helper-<version>-android-quest.apk` with the production signer; the debug APK must never replace it. The initial Quest release uses manual installation rather than auto-update.
+
+References:
+- https://developers.meta.com/vr/documentation/android-apps/port-an-existing-app/
+- https://developers.meta.com/vr/documentation/android-apps/features-overview/
+- https://developers.meta.com/vr/documentation/native/native-media-projection/

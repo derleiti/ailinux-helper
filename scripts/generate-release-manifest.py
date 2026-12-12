@@ -7,6 +7,7 @@ from pathlib import Path
 ARTIFACTS = {
     "android": ("AILinux-Helper-{v}-android.apk", "application/vnd.android.package-archive"),
     "android-tv": ("AILinux-Helper-{v}-android-tv.apk", "application/vnd.android.package-archive"),
+    "android-quest": ("AILinux-Helper-{v}-android-quest.apk", "application/vnd.android.package-archive"),
     "android-arm64": ("ailinux-helper-{v}-android-arm64", "application/octet-stream"),
     "linux-appimage": ("AILinux-Helper-{v}-linux-x86_64.AppImage", "application/vnd.appimage"),
     "linux-deb": ("AILinux-Helper-{v}-linux-amd64.deb", "application/vnd.debian.binary-package"),
@@ -45,10 +46,11 @@ def main() -> int:
     missing = []
     for platform, (template, media_type) in ARTIFACTS.items():
         path = args.release_dir / template.format(v=version)
-        if not path.is_file():
+        if not path.is_file() or path.stat().st_size == 0:
             missing.append(str(path))
             continue
         artifacts[platform] = {
+            "version": version,
             "filename": path.name,
             "media_type": media_type,
             "size": path.stat().st_size,
