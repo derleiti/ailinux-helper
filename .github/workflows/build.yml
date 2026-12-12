@@ -64,6 +64,17 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run ${{ matrix.script }} -- --publish never
+      - name: Retain desktop packages for candidate verification
+        uses: actions/upload-artifact@v7
+        with:
+          name: helper-desktop-${{ matrix.name }}
+          path: |
+            apps/desktop/dist/*.AppImage
+            apps/desktop/dist/*.deb
+            apps/desktop/dist/*.exe
+            apps/desktop/dist/*.dmg
+            apps/desktop/dist/*.zip
+          if-no-files-found: error
       - name: Upload desktop packages directly to tagged release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -115,6 +126,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Compile and test Android helper
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :tvapp:assembleDebug :app:lintDebug :tvapp:lintDebug
+      - name: Verify complete platform manifest contract
+        run: python3 -m unittest discover -s ../../scripts/tests
       - name: Compile and test Quest developer preview
         run: ./gradlew --no-daemon :questapp:testDebugUnitTest :questapp:assembleDebug :questapp:lintDebug
       - name: Upload Quest preview for on-device testing
@@ -142,7 +155,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.available == 'true'
         env:
           AILINUX_ANDROID_KEYSTORE: ${{ runner.temp }}/ailinux-release.jks
-        run: ./gradlew --no-daemon :app:assembleRelease :tvapp:assembleRelease
+        run: ./gradlew --no-daemon :app:assembleRelease :tvapp:assembleRelease :questapp:assembleRelease
       - name: Verify and upload signed Android APK
         if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.available == 'true'
         env:
@@ -153,16 +166,25 @@ jobs:
           set -euo pipefail
           apk=app/build/outputs/apk/release/app-release.apk
           tv_apk=tvapp/build/outputs/apk/release/tvapp-release.apk
+          quest_apk=questapp/build/outputs/apk/release/questapp-release.apk
           test -s "$apk"
           test -s "$tv_apk"
+          test -s "$quest_apk"
           expected_alias="${AILINUX_ANDROID_KEY_ALIAS:-ailinux-workspace}"
-          keytool -list -v -keystore "$AILINUX_ANDROID_KEYSTORE" -alias "$expected_alias" -storepass "$AILINUX_ANDROID_STORE_PASSWORD" | grep -E 'Alias name:|SHA256:'
+          expected_cert=$(keytool -exportcert -keystore "$AILINUX_ANDROID_KEYSTORE" -alias "$expected_alias" -storepass:env AILINUX_ANDROID_STORE_PASSWORD | sha256sum | cut -d' ' -f1)
+          apksigner="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/34.0.0/apksigner"
+          for file in "$apk" "$tv_apk" "$quest_apk"; do
+            actual_cert=$("$apksigner" verify --print-certs "$file" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            test "$actual_cert" = "$expected_cert"
+          done
           out="AILinux-Helper-${GITHUB_REF_NAME#v}-android.apk"
           tv_out="AILinux-Helper-${GITHUB_REF_NAME#v}-android-tv.apk"
+          quest_out="AILinux-Helper-${GITHUB_REF_NAME#v}-android-quest.apk"
           cp "$apk" "$out"
           cp "$tv_apk" "$tv_out"
-          sha256sum "$out" "$tv_out" > SHA256SUMS-android.txt
-          gh release upload "$GITHUB_REF_NAME" "$out" "$tv_out" SHA256SUMS-android.txt --repo "$GITHUB_REPOSITORY" --clobber
+          cp "$quest_apk" "$quest_out"
+          sha256sum "$out" "$tv_out" "$quest_out" > SHA256SUMS-android.txt
+          gh release upload "$GITHUB_REF_NAME" "$out" "$tv_out" "$quest_out" SHA256SUMS-android.txt --repo "$GITHUB_REPOSITORY" --clobber
 
   release-check:
     name: Verify Helper release
@@ -202,12 +224,7 @@ jobs:
           escaped_version="${version//./\\.}"
           grep -Eq "^AILinux-Helper-${escaped_version}-android\.apk$" <<<"$assets"
           grep -Eq "^AILinux-Helper-${escaped_version}-android-tv\.apk$" <<<"$assets"
+          grep -Eq "^AILinux-Helper-${escaped_version}-android-quest\.apk$" <<<"$assets"
           grep -Eq '^SHA256SUMS-android\.txt$' <<<"$assets"
-      - name: Mark fully CI-signed release ready
-        if: needs.android.outputs.signing_available == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
-      - name: Leave trusted-host Android release pending
-        if: needs.android.outputs.signing_available != 'true'
-        run: echo "Desktop release verified. Waiting for the trusted host to attach and verify the production-signed Android APK."
+      - name: Keep release pending complete platform verification
+        run: echo "Desktop and available signed Android builds verified. The trusted release host must verify and attach the complete 17-artifact matrix before marking Latest."

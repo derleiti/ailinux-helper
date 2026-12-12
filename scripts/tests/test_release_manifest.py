@@ -1,0 +1,83 @@
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'generate-release-manifest.py'
+spec = importlib.util.spec_from_file_location('release_manifest', SCRIPT)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+class ReleaseManifestTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.artifacts = self.root / 'artifacts'
+        self.artifacts.mkdir()
+        self.version = '2.90.44'
+        self.output = self.root / 'release.json'
+        for name, _ in module.ARTIFACTS.values():
+            (self.artifacts / name.format(v=self.version)).write_bytes(name.encode())
+        pyodide = self.root / 'apps/web/vendor/pyodide' / module.PYODIDE_VERSION
+        pyodide.mkdir(parents=True)
+        for name in module.PYODIDE_FILES:
+            (pyodide / name).write_bytes(name.encode())
+
+    def generate(self):
+        return subprocess.run([sys.executable, str(SCRIPT), '--version', self.version,
+            '--release-dir', str(self.artifacts), '--repo-root', str(self.root),
+            '--output', str(self.output)], capture_output=True, text=True)
+
+    def test_complete_matrix_has_matching_version_and_digests(self):
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads(self.output.read_text())
+        self.assertEqual(len(manifest['artifacts']), 17)
+        self.assertIn('android-quest', manifest['artifacts'])
+        for spec in manifest['artifacts'].values():
+            data = (self.artifacts / spec['filename']).read_bytes()
+            self.assertEqual(spec['version'], self.version)
+            self.assertEqual(spec['size'], len(data))
+            self.assertEqual(spec['sha256'], hashlib.sha256(data).hexdigest())
+
+    def test_missing_quest_cannot_replace_manifest(self):
+        self.output.write_text('prior')
+        (self.artifacts / module.ARTIFACTS['android-quest'][0].format(v=self.version)).unlink()
+        result = self.generate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('android-quest.apk', result.stderr)
+        self.assertEqual(self.output.read_text(), 'prior')
+
+    def test_empty_artifact_cannot_replace_manifest(self):
+        (self.artifacts / module.ARTIFACTS['freebsd'][0].format(v=self.version)).write_bytes(b'')
+        result = self.generate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.output.exists())
+
+
+class CandidateVersionTest(unittest.TestCase):
+    def run_resolver(self, **updates):
+        root = SCRIPT.parents[1]
+        env = dict(os.environ, GITHUB_REF_TYPE='branch', GITHUB_REF_NAME='feature',
+                   GITHUB_RUN_NUMBER='123', GITHUB_SHA='abcdef1234567890', CANDIDATE_VERSION='')
+        env.update(updates)
+        return subprocess.run(['bash', str(root / 'scripts/resolve-artifact-version.sh')], cwd=root,
+                              env=env, capture_output=True, text=True)
+
+    def test_candidate_requires_matching_source_version(self):
+        expected = json.loads((SCRIPT.parents[1] / 'apps/desktop/package.json').read_text())['version']
+        result = self.run_resolver(CANDIDATE_VERSION=expected)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), expected)
+        self.assertNotEqual(self.run_resolver(CANDIDATE_VERSION='9.9.9').returncode, 0)
+        self.assertNotEqual(self.run_resolver(CANDIDATE_VERSION='invalid').returncode, 0)
+        self.assertEqual(self.run_resolver(GITHUB_REF_TYPE='tag', GITHUB_REF_NAME='v'+expected).stdout.strip(), expected)
+
+    def test_normal_branch_artifacts_are_not_release_versions(self):
+        self.assertEqual(self.run_resolver().stdout.strip(), '0.123.abcdef12')

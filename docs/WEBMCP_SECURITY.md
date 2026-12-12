@@ -6,7 +6,7 @@ The Electron Helper exposes a privileged preload bridge only to `https://api.ail
 
 Pyodide is pinned to `v314.0.6` and self-hosted below `apps/web/vendor/pyodide/v314.0.6/`. `release.json` records the version, file sizes and SHA-256 digests. `wasm-unsafe-eval` is required for WebAssembly compilation; broad `unsafe-eval` is not.
 
-`release.json` is the release/deployment source of truth. The trusted release host regenerates it with `scripts/generate-release-manifest.py --version <version> --release-dir <mirror>` only after all expected platform artifacts exist. TriForce refuses to advertise a manifest artifact as available when its mirrored size differs.
+`release.json` is the release/deployment source of truth. The trusted release host regenerates it with `scripts/generate-release-manifest.py --version <version> --release-dir <mirror>` only after all expected platform artifacts exist. TriForce refuses to advertise a manifest artifact as available when its mirrored size differs. From 2.90.44 the matrix contains 17 distinct artifact keys, including `android-quest`. The build workflow leaves tagged releases as prereleases, even when CI signing is available. The trusted release host must verify all artifacts, production Android signatures and version metadata, publish the complete manifest atomically, download and hash every public artifact, and only then promote the GitHub release to Latest. A Quest debug workflow artifact is never a production APK.
 
 ## Live edge-mutation evidence (2026-09-14)
 

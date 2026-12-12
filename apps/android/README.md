@@ -56,7 +56,7 @@ or capture pickers are reported instead of crashing. Do not modify secure
 system settings to bypass consent. Termux remains device-local and SSH is an
 independently authorized development connection.
 
-Before adding a production `android-quest` artifact to the release matrix, verify
+The next release requires `android-quest` as part of the complete platform matrix. Before publishing that release, verify
 on an actual headset: panel launch/resizing, one-time Share ID and resume,
 background/sleep behavior, MediaProjection scope and revocation, available input
 capabilities, and signing/upgrade compatibility. Store distribution, if pursued,
@@ -69,7 +69,7 @@ to capture protected content or bypass operating-system restrictions. Validate
 Meta's screen-sharing policies before any public distribution of the feature.
 
 The Android CI job uploads `ailinux-helper-quest-preview` as a debug workflow
-artifact; it is deliberately not a production release asset or auto-update.
+artifact. Tagged signed releases build `AILinux-Helper-<version>-android-quest.apk` with the production signer; the debug APK must never replace it. The initial Quest release uses manual installation rather than auto-update.
 
 References:
 - https://developers.meta.com/vr/documentation/android-apps/port-an-existing-app/

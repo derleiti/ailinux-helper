@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux, windows, macos, freebsd, android, android-tv, ios]
+        platform: [linux, windows, macos, freebsd, android, android-tv, android-quest, ios]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -48,6 +48,9 @@ jobs:
             ailinux-helper:macos) support=supported; artifact='dmg + zip'; reason='Electron desktop target.' ;;
             ailinux-helper:android) support=supported; artifact='APK'; reason='Native Android phone/tablet Helper target.' ;;
             ailinux-helper:android-tv) support=supported; artifact='TV APK'; reason='Native Android TV/receiver Helper target with separate package identity.' ;;
+            ailinux-helper:android-quest) support=supported; artifact='Quest APK'; reason='Separate Horizon OS 2D Helper target; hardware capability validation required.' ;;
+            ailinux-helper:freebsd) support=compatibility; artifact='FreeBSD x86_64 source capsule'; reason='Cross-compiled source extractor, not an Electron GUI or tested native executor.' ;;
+            ailinux-helper:ios) support=compatibility; artifact='Unsigned IPA + simulator source capsule'; reason='Development artifacts, not production-signed iOS Helper.' ;;
             ailinux-loom:linux) support=supported; artifact='AppImage + deb + zipapp'; reason='Loom desktop target.' ;;
             ailinux-loom:windows) support=supported; artifact='PyInstaller exe + portable zip'; reason='Loom desktop target.' ;;
             ailinux-loom:macos) support=supported; artifact='pkg + dmg'; reason='Loom desktop target.' ;;
