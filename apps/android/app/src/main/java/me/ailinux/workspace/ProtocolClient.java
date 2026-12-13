@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 final class ProtocolClient extends WebSocketListener {
     interface Listener { void onState(String state); void onResumeToken(String token); void onPairCode(String code); }
-    static final String VERSION="2.90.39-android";
+    static final String VERSION="2.90.45";
     static final String BASE="https://api.ailinux.me";
     private static final String TAG="AILinuxWorkspace";
     private final Context context; private final StateStore state; private final Listener listener;
@@ -110,9 +110,17 @@ final class ProtocolClient extends WebSocketListener {
     }
 
     synchronized void startNewPairing(){
-        QuestAppRuntime.rotatePairing(()->stop(true));
-        pairing.requestNewId();
-        start();
+        try {
+            QuestAppRuntime.rotatePairing(()->stop(true));
+            pairing.requestNewId();
+            start();
+        } catch (RuntimeException e) {
+            closeTransport(false);
+            pairing.stop();
+            stopped.set(true);
+            BugReporter.log("pairing_start_failed",e.getClass().getSimpleName());
+            listener.onState("Could not start pairing · secure storage or local service unavailable");
+        }
     }
 
     private void resumeExistingTransport(){
@@ -261,7 +269,10 @@ final class ProtocolClient extends WebSocketListener {
                         if(ticket.isEmpty())requestSocketTicket(attempt,code);
                         else openSocket("socket_ticket",ticket,false);
                     }
-                }catch(Exception e){retryAttempt(attempt,"Pair ticket error");}
+                }catch(Exception e){
+                    BugReporter.log("pair_ticket_failed",e.getClass().getSimpleName());
+                    retryAttempt(attempt,"Could not parse or securely save Share ID ("+e.getClass().getSimpleName()+")");
+                }
             }
         });
     }
@@ -312,7 +323,10 @@ final class ProtocolClient extends WebSocketListener {
                 if(normalizedError.contains("workspace credential")||normalizedError.contains("pairing code")){
                     closeTransport(false);handoffCode="";
                     rejectCredential("Share ID invalid or expired · tap Generate new Share ID");
-                }else listener.onState("Server error · "+error);
+                }else {
+                    closeTransport(false);
+                    scheduleReconnect("Server rejected workspace protocol");
+                }
                 return;
             }
             String method=msg.optString("method","");
@@ -322,14 +336,14 @@ final class ProtocolClient extends WebSocketListener {
                     startHealthWatchdog(socket);sendHello(socket);return;
                 case "workspace/shared":case "workspace/paired":
                     JSONObject p=msg.optJSONObject("params");
-                    if(p==null||!p.optBoolean("ok",true)){
-                        shareAcknowledged=false;
-                        QuestShizukuSupport.setHidTransportReady(false);
-                        listener.onState("Share update rejected · settings retained");
+                    boolean waiting=p!=null&&p.optBoolean("waiting_for_session",false);
+                    String token=p==null?"":p.optString("resume_token","");
+                    if(!SharePairingLifecycle.canAcknowledge(p!=null&&p.optBoolean("ok",false),waiting,
+                            state.pairCode(),token,state.resumeToken())){
+                        closeTransport(false);
+                        scheduleReconnect("Share registration rejected or incomplete · settings retained");
                         return;
                     }
-                    boolean waiting=p.optBoolean("waiting_for_session",false);
-                    String token=p.optString("resume_token","");
                     if(!token.isEmpty()){
                         if(waiting)state.setResumeToken(token);
                         else{state.setResumeCredential(token);handoffCode="";}
@@ -373,8 +387,8 @@ final class ProtocolClient extends WebSocketListener {
         }catch(Exception e){
             QuestShizukuSupport.setHidTransportReady(false);
             BugReporter.log("protocol_error",e.getClass().getSimpleName());
-            listener.onState("Protocol update failed · settings retained");
-            closeTransport(false);scheduleReconnect("Protocol update failed");
+            closeTransport(false);
+            scheduleReconnect("Could not process share acknowledgement ("+e.getClass().getSimpleName()+")");
         }
     }
     private void sendHello(WebSocket socket)throws Exception{
@@ -434,7 +448,8 @@ final class ProtocolClient extends WebSocketListener {
         if(socket!=ws)return;
         closeTransport(false);
         BugReporter.log("websocket_failure",t==null?"unknown":t.getClass().getSimpleName());
-        scheduleReconnect("Connection lost");
+        scheduleReconnect(response==null?"Connection lost ("+(t==null?"unknown":t.getClass().getSimpleName())+")"
+                :"WebSocket connection rejected (HTTP "+response.code()+")");
     }
     private synchronized void cancelReconnect(){ScheduledFuture<?> f=reconnectFuture;if(f!=null)f.cancel(false);reconnectFuture=null;}
     private synchronized void cancelHandshakeWatchdog(){ScheduledFuture<?> f=handshakeFuture;if(f!=null)f.cancel(false);handshakeFuture=null;}

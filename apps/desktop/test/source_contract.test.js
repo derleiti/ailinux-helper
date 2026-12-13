@@ -113,7 +113,7 @@ test('desktop pair-code copy uses trusted local UI clipboard bridge without enab
 
 test('android pairing UI is helper-first and has no manual inbound code action', () => {
   const activity = fs.readFileSync(path.join(__dirname, '..', '..', 'android', 'app', 'src', 'main', 'java', 'me', 'ailinux', 'workspace', 'MainActivity.java'), 'utf8');
-  assert.match(activity, /Start the executor to create a one-time Share ID/);
+  assert.match(activity, /Choose your settings first, then Generate new Share ID once/);
   assert.match(activity, /Copy Share ID/);
   assert.doesNotMatch(activity, /Button paste=button/);
   assert.match(activity, /pair\.setFocusable\(false\)/);
@@ -128,17 +128,22 @@ test('android folder changes rebind the live share while fresh pairing stays exp
   assert.match(activity, /Generate new Share ID/);
   assert.match(activity, /beginFreshPairing/);
   assert.match(activity, /showPairCode\("",true\)/);
-  assert.match(activity, /boolean changed=state\.setTree\(uri\)/);
-  assert.match(activity, /if\(changed\)rebindShare\("Workspace changed/);
+  assert.match(activity, /state\.setTree\(uri\);refresh\(\);rebindShare\("Workspace selection saved"\)/);
+  assert.match(activity, /setAction\(WorkspaceService\.ACTION_REFRESH_SHARE\)/);
+  assert.match(activity, /setAction\(WorkspaceService\.ACTION_NEW_PAIR\)/);
+  assert.match(activity, /if\(WorkspaceService\.isActive\(\)\)/);
   assert.match(activity, /Stop sharing workspace/);
   assert.match(activity, /ACTION_RECONNECT/);
   assert.match(service, /ACTION_NEW_PAIR/);
-  assert.match(service, /ACTION_RECONNECT\.equals\(action\)\)\{client\.stop\(false\);client\.start\(\)/);
-  assert.match(service, /ACTION_NEW_PAIR\.equals\(action\)\)\{client\.stop\(true\);client\.start\(\)/);
+  assert.match(service, /ACTION_REFRESH_SHARE\.equals\(action\)\)\{\s*client\.refreshShare\(\)/);
+  assert.match(service, /if\(state\.executorWanted\(\)\)client\.startOrRefresh\(\)/);
+  assert.match(service, /boolean fresh=ACTION_NEW_PAIR\.equals\(action\)/);
+  assert.match(service, /if\(fresh\)\{\s*client\.startNewPairing\(\)/);
+  assert.match(protocol, /QuestAppRuntime\.rotatePairing\(\(\)->stop\(true\)\)/);
   const setTree = stateStore.match(/boolean setTree\(Uri uri\)[\s\S]*?return changed;\s*\}/)?.[0] || '';
   assert.match(setTree, /putString\("tree_uri", next\)/);
   assert.doesNotMatch(setTree, /pair_code|resume_token/);
-  assert.match(protocol, /if\(revoke\)\{handoffCode="";state\.clearCredentials\(\);\}/);
+  assert.match(protocol, /if\(revoke\)\{handoffCode="";state\.clearCredentials\(\);listener\.onPairCode\(""\);\}/);
   assert.match(protocol, /listener\.onPairCode\(""\)/);
 });
 
@@ -181,10 +186,9 @@ test('android share profile supports native-only resource advertisement and remo
   const protocol = fs.readFileSync(path.join(root, 'ProtocolClient.java'), 'utf8');
   const stateStore = fs.readFileSync(path.join(root, 'StateStore.java'), 'utf8');
   const activity = fs.readFileSync(path.join(root, 'MainActivity.java'), 'utf8');
-  assert.match(protocol, /if\(state\.tree\(\)!=null\)\{/);
-  // Pairing contract changes at Android 2.90.39; verify either version against its own guard.
-  if (/VERSION="2\.90\.38-android"/.test(protocol)) assert.match(protocol, /boolean nativeCapability=/);
-  else assert.match(protocol, /empty capability manifest is a valid, safe pairing state/);
+  assert.match(protocol, /Uri tree=state\.tree\(\)/);
+  assert.match(protocol, /if\(tree!=null\)\{\s*try\{workspace=new SafWorkspace/);
+  assert.match(protocol, /if\(workspace!=null\)\{for\(int i=0;i<readCaps\.length\(\);i\+\+\)/);
   for (const cap of ['workspace_info','file_read','file_tree','code_read','code_tree','code_search','code_grep','file_ops']) assert.ok(protocol.includes(`.put("${cap}")`), `missing Android read capability: ${cap}`);
   for (const cap of ['file_edit','directory_create','workspace_clear','code_edit']) assert.ok(protocol.includes(`.put("${cap}")`), `missing Android write capability: ${cap}`);
   assert.match(protocol, /state\.resourceAdvertise\(\)/);
@@ -195,7 +199,7 @@ test('android share profile supports native-only resource advertisement and remo
   assert.match(protocol, /put\("internet","public_only"\)/);
   assert.match(protocol, /put\("workspace_path","~\/workspace"\)/);
   assert.match(activity, /Request isolated TriForce Docker sandbox/);
-  assert.match(protocol, /state\.tree\(\)==null\?"off":state\.mode\(\)/);
+  assert.match(protocol, /workspace==null\?"off":selectedWorkspaceMode/);
   assert.match(stateStore, /resource_advertise/);
   assert.match(stateStore, /remote_compute/);
   assert.match(stateStore, /visibility/);
@@ -393,7 +397,10 @@ test('android display control grant mirrors actual accessibility readiness', () 
   const protocol = fs.readFileSync(path.join(__dirname, '../../android/app/src/main/java/me/ailinux/workspace/ProtocolClient.java'), 'utf8');
   assert.match(protocol, /boolean controlRequested=state\.computerControl\(\)/);
   assert.match(protocol, /boolean accessibilityReady=DeviceControlService\.isReady\(\)/);
-  assert.match(protocol, /boolean control=controlRequested&&accessibilityReady/);
+  assert.match(protocol, /boolean access=state\.computerControl\(\)&&DeviceControlService\.isReady\(\)/);
+  assert.match(protocol, /nativeShareProfile\(access,hid\)/);
+  assert.match(protocol, /boolean control=accessibilityControl\|\|hidReady/);
+  assert.match(protocol, /private boolean hidReady\(\)\{return state\.screenObserve\(\)&&screenCapture!=null&&screenCapture\.isVisionActive\(\)&&QuestShizukuSupport\.hidReady\(\);\}/);
   assert.match(protocol, /put\("accessibility_ready",accessibilityReady\)/);
   assert.match(protocol, /put\("control",control\)/);
 });
@@ -434,8 +441,9 @@ test('android workspace credentials stay out of websocket URLs and device identi
   const root = path.join(__dirname, '..', '..', 'android', 'app', 'src', 'main', 'java', 'me', 'ailinux', 'workspace');
   const protocol = fs.readFileSync(path.join(root, 'ProtocolClient.java'), 'utf8');
   const stateStore = fs.readFileSync(path.join(root, 'StateStore.java'), 'utf8');
-  const start = protocol.indexOf('private void openSocket(String key,String code)');
-  const end = protocol.indexOf('@Override public void onOpen', start);
+  const start = protocol.indexOf('private void openSocket(String key,String code,boolean resumed)');
+  const end = protocol.indexOf('@Override public synchronized void onOpen', start);
+  assert.ok(start >= 0 && end > start, 'socket implementation missing');
   const socket = start >= 0 && end > start ? protocol.slice(start, end) : '';
   assert.doesNotMatch(socket, /[?&](?:pair_code|handoff_code)=/);
   assert.match(socket, /X-AILinux-Socket-Ticket/);
@@ -460,14 +468,16 @@ test('browser and android exchange durable workspace credentials for one-shot so
   assert.match(protocol, /\/v1\/mcp\/workspace\/socket-ticket/);
   assert.match(protocol, /optString\("socket_ticket",payload\.optString\("pair_code",""\)\)/);
   assert.match(protocol, /X-AILinux-Socket-Ticket/);
-  assert.doesNotMatch(protocol.match(/private void openSocket[\s\S]*?@Override public void onOpen/)?.[0] || '', /X-AILinux-Pair-Code/);
+  const socket = protocol.match(/private void openSocket[\s\S]*?@Override public synchronized void onOpen/)?.[0];
+  assert.ok(socket, 'socket implementation missing');
+  assert.doesNotMatch(socket, /X-AILinux-Pair-Code/);
 });
 
 
 test('android executor retries a transport that never completes the protocol handshake', () => {
   const protocol = fs.readFileSync(path.join(__dirname, '../../android/app/src/main/java/me/ailinux/workspace/ProtocolClient.java'), 'utf8');
   assert.match(protocol, /startHandshakeWatchdog\(socket\)/);
-  assert.match(protocol, /Protocol handshake timed out · reconnecting/);
+  assert.match(protocol, /listener\.onState\(message\+" · reconnecting"\)/);
   assert.match(protocol, /socket\.cancel\(\)/);
   assert.match(protocol, /scheduleReconnect\("Protocol handshake timeout"\)/);
 });
@@ -519,10 +529,13 @@ test('android never renders the pairing credential into a notification', () => {
 
   // onState() feeds the same notification, so it must not carry the code either.
   assert.doesNotMatch(protocol, /onState\("Waiting for AI pairing · "\+code\)/);
-  assert.match(protocol, /Waiting for AI claim · open the app for the Share ID/);
+  assert.match(protocol, /Share ready · send the one-time Share ID to your AI/);
 
-  // The code still reaches the app UI over the package-private broadcast.
-  assert.match(service, /putExtra\("pair_code",code\)/);
+  // No credential travels through a broadcast or notification.
+  assert.doesNotMatch(service, /putExtra\("(?:pair_code|resume_token)",/);
+  const main = fs.readFileSync(path.join(__dirname, '../../android/app/src/main/java/me/ailinux/workspace/MainActivity.java'), 'utf8');
+  assert.match(main, /state\.visiblePairCode\(\)/);
+  assert.match(main, /ContextCompat\.RECEIVER_NOT_EXPORTED/);
 });
 
 
@@ -535,7 +548,12 @@ test('android workspace credentials use AndroidKeyStore AES-GCM and migrate with
   assert.match(secure, /setKeySize\(256\)/);
   assert.match(store, /migrateLegacyCredentials\(\)/);
   assert.match(store, /credentials\.put\("resume_token"/);
-  assert.match(store, /credentials\.put\("pair_code"/);
+  assert.match(store, /credentials\.replace\("pair_code", next, next\.isEmpty\(\) \? null : "resume_token"\)/);
+  assert.match(store, /credentials\.replace\("resume_token", value, "pair_code"\)/);
+  assert.match(secure, /private static final Object LOCK = new Object\(\)/);
+  assert.match(secure, /SharedPreferences\.Editor editor = prefs\.edit\(\)/);
+  assert.match(secure, /if \(removeName != null\) editor\.remove/);
+  assert.match(secure, /if \(!editor\.commit\(\)\)/);
   assert.doesNotMatch(store, /String pairCode\(\) \{ return prefs\.getString\("pair_code"/);
   assert.doesNotMatch(store, /String resumeToken\(\) \{ return prefs\.getString\("resume_token"/);
   assert.match(store, /legacy plaintext is never returned as a fallback/);
@@ -622,7 +640,7 @@ test('android resume rejection preserves a pending one-time Share ID', () => {
   assert.match(store, /void clearResumeToken\(\) \{ credentials\.remove\("resume_token"\); \}/);
   const resume403 = protocol.match(/if\(x\.code\(\)==403\)\{[\s\S]*?return;\s*\}/)?.[0] || '';
   assert.match(resume403, /state\.clearResumeToken\(\)/);
-  assert.match(resume403, /requestSocketTicket\(pair\)/);
+  assert.match(resume403, /requestSocketTicket\(attempt,pair\)/);
   assert.doesNotMatch(resume403, /clearCredentials\(\)/);
 });
 
@@ -632,17 +650,32 @@ test('Android and TV can pair with no capabilities without granting implicit too
   const main=fs.readFileSync(path.join(androidRoot,'app/src/main/java/me/ailinux/workspace/MainActivity.java'),'utf8');
   const tv=fs.readFileSync(path.join(androidRoot,'tvapp/src/main/java/me/ailinux/workspace/TVMainActivity.java'),'utf8');
   const protocol=fs.readFileSync(path.join(androidRoot,'app/src/main/java/me/ailinux/workspace/ProtocolClient.java'),'utf8');
-  // Older 2.90.38 builds still require grants. Enforce zero-grant pairing from 2.90.39.
-  if (/VERSION="2\.90\.38-android"/.test(protocol)) {
-    assert.match(main, /Choose a workspace or enable an available native share first/);
-    assert.match(tv, /Enable remote control or Live Vision first/);
-    assert.match(protocol, /Choose a workspace or enable a native share first/);
-    return;
-  }
-  assert.match(main,/Pairing without grants is allowed/);
+  assert.match(main,/No folder or device capability is shared until you enable it/);
   assert.match(tv,/does not grant remote-control or vision rights/);
-  assert.match(protocol,/empty capability manifest is a valid, safe pairing state/);
+  assert.doesNotMatch(tv.match(/private void generatePair\(\)[\s\S]*?private void startExecutor/)?.[0] || '', /clearCredentials\(/);
+  assert.match(tv,/state\.visiblePairCode\(\)/);
+  assert.doesNotMatch(tv,/state\.setScreenObserve\(true\)/);
   assert.doesNotMatch(protocol,/Choose a workspace or enable a native share first/);
-  assert.match(protocol,/state\.tree\(\)!=null\)\{/);
-  assert.match(protocol,/if\(state\.tree\(\)!=null\)\{/);
+  assert.match(protocol,/JSONArray out=new JSONArray\(\);if\(workspace!=null\)/);
+  assert.match(protocol,/if\(inputReady\|\|hidReady\)out\.put\("computer_input"\)/);
+  assert.match(protocol,/if\(state\.clipboardRead\(\)\)out\.put\("clipboard_read"\)/);
+  assert.match(protocol,/if\(state\.clipboardWrite\(\)\)out\.put\("clipboard_write"\)/);
+  assert.match(protocol,/if\(state\.resourceAdvertise\(\)\)out\.put\("device_info"\)/);
+  assert.match(protocol,/if\(state\.remoteCompute\(\)\)out\.put\("compute_execute"\)/);
+  assert.match(protocol,/else if\(pairing\.mayCreate\(attempt\)\)\{\s*createPairTicket\(attempt\)/);
+});
+
+test('Android pairing acknowledgement and UI are tied to the durable lease', () => {
+  const root=path.join(__dirname,'../../android/app/src/main/java/me/ailinux/workspace');
+  const protocol=fs.readFileSync(path.join(root,'ProtocolClient.java'),'utf8');
+  const lifecycle=fs.readFileSync(path.join(root,'SharePairingLifecycle.java'),'utf8');
+  const main=fs.readFileSync(path.join(root,'MainActivity.java'),'utf8');
+  const service=fs.readFileSync(path.join(root,'WorkspaceService.java'),'utf8');
+  assert.match(protocol,/SharePairingLifecycle\.canAcknowledge\(/);
+  assert.match(protocol,/scheduleReconnect\("Share registration rejected or incomplete/);
+  assert.match(lifecycle,/return hasResume && \(!waiting \|\| nonempty\(pendingId\)\)/);
+  assert.match(main,/WorkspaceService\.currentStatus\(\)/);
+  assert.match(service,/currentStatus=value/);
+  assert.match(main,/l\.addView\(pair\);status=text\(/);
+  assert.doesNotMatch(protocol,/onState\("Server error · "\+error\)/);
 });

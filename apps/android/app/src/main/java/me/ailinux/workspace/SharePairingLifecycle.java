@@ -22,6 +22,18 @@ final class SharePairingLifecycle {
                 ? pair : "";
     }
 
+    /** A successful reply must make the durable lease usable, not just set ok=true. */
+    static boolean canAcknowledge(boolean ok, boolean waiting, String pendingId,
+                                  String incomingResume, String savedResume) {
+        if (!ok) return false;
+        boolean hasResume = nonempty(incomingResume) || nonempty(savedResume);
+        return hasResume && (!waiting || nonempty(pendingId));
+    }
+
+    private static boolean nonempty(String value) {
+        return value != null && !value.trim().isEmpty();
+    }
+
     synchronized long beginAttempt() { return ++epoch; }
     synchronized boolean isCurrent(long attempt) { return attempt == epoch; }
     synchronized void invalidateAttempt() { epoch++; }

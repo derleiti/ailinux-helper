@@ -228,3 +228,21 @@ may exist without any paired executor.
 Regression tests cover explicit generation, stale callbacks, initial
 claim migration, deferred refresh and ID visibility before registration.
 Physical Android and Quest capture/rotation tests are still required.
+
+### Android pairing reliability and diagnostics
+
+The pairing status is shown directly beside the Share ID and is refreshed
+from the running foreground service when the activity resumes. An initial
+registration is not reported as ready until the server supplies a durable
+resume credential. Incomplete acknowledgements retry the existing pending
+share rather than exposing an unusable code. Pairing credentials are kept
+in the encrypted local store, not sent in notifications or state broadcasts.
+Credential replacement and removal are committed together under a single
+process-wide lock. TV uses the same acknowledged-ID and projection lifecycle.
+
+The GitHub workflow retains Android and TV debug APKs for developer tests.
+These are not production update packages and must not be published in the
+stable Helper download catalog. A tagged production update must retain the
+established production signing certificate and pass the platform manifest
+and package checks. System security warnings must be investigated through
+Android's supported review and distribution processes.

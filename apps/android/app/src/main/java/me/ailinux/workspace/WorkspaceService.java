@@ -15,6 +15,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
     private static final int RECOVERY_REQUEST=8607;
     private static final long RECOVERY_INTERVAL_MS=10*60*1000L;
     private static volatile boolean active=false;
+    private static volatile String currentStatus="";
     private static volatile ScreenCapture activeCapture;
     private ProtocolClient client;
     private ScreenCapture screenCapture;
@@ -26,6 +27,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
     @Override public void onCreate(){
         super.onCreate();
         active=true;
+        currentStatus="Starting Helper…";
         createChannel();
         state=new StateStore(this);
         screenCapture=new ScreenCapture(this,()->new Handler(Looper.getMainLooper()).post(()->{
@@ -151,6 +153,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
 
     @Override public void onDestroy(){
         active=false;
+        currentStatus="";
         activeCapture=null;
         if(state!=null&&state.executorWanted())scheduleRecoveryAlarm(this,5000L);
         if(connectivityManager!=null&&networkCallback!=null){try{connectivityManager.unregisterNetworkCallback(networkCallback);}catch(Exception ignored){}}
@@ -161,6 +164,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         super.onDestroy();
     }
     static boolean isActive(){return active;}
+    static String currentStatus(){return active?currentStatus:"";}
     static boolean isVisionActive(){ScreenCapture capture=activeCapture;return active&&capture!=null&&capture.isVisionActive();}
     static void scheduleRecoveryAlarm(Context context,long delayMs){
         AlarmManager alarms=(AlarmManager)context.getSystemService(Context.ALARM_SERVICE);
@@ -180,16 +184,15 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
     }
 
     @Override public IBinder onBind(Intent intent){return null;}
-    @Override public void onState(String value){BugReporter.log("workspace_state",value);getSystemService(NotificationManager.class).notify(8606,notification(value));sendBroadcast(new Intent("me.ailinux.workspace.STATE").setPackage(getPackageName()).putExtra("state",value));}
+    @Override public void onState(String value){currentStatus=value;BugReporter.log("workspace_state",value);getSystemService(NotificationManager.class).notify(8606,notification(value));sendBroadcast(new Intent("me.ailinux.workspace.STATE").setPackage(getPackageName()).putExtra("state",value));}
     @Override public void onResumeToken(String token){}
     // P0: the pairing credential must never reach the notification shade. A
     // notification is mirrored to the lock screen, Notification History and
     // (on many OEM builds) the system log, so anyone with a glance at the
-    // device could claim the workspace. The code itself travels only through
-    // the package-private STATE broadcast into the app UI, where the user can
-    // read and copy it deliberately.
+    // device could claim the workspace. The state broadcast is only a wakeup;
+    // the UI reads the acknowledged ID from the encrypted local store.
     @Override public void onPairCode(String code){
-        sendBroadcast(new Intent("me.ailinux.workspace.STATE").setPackage(getPackageName()).putExtra("pair_code",code));
+        sendBroadcast(new Intent("me.ailinux.workspace.STATE").setPackage(getPackageName()));
         boolean ready=code!=null&&!code.trim().isEmpty();
         getSystemService(NotificationManager.class).notify(8606,notification(ready?"Share ID ready · open the app":"Waiting for AI claim"));
     }

@@ -74,4 +74,23 @@ public class SharePairingLifecycleTest {
         assertEquals(RESUME_EXISTING, SharePairingLifecycle.update(true,true,false,true));
         assertEquals(DEFER, SharePairingLifecycle.update(true,true,false,false));
     }
+
+    @Test public void initialRegistrationRequiresDurableCredential() {
+        assertFalse(SharePairingLifecycle.canAcknowledge(true,true,"pending","",""));
+        assertFalse(SharePairingLifecycle.canAcknowledge(true,true,"","resume",""));
+        assertFalse(SharePairingLifecycle.canAcknowledge(false,true,"pending","resume",""));
+        assertTrue(SharePairingLifecycle.canAcknowledge(true,true,"pending","resume",""));
+    }
+
+    @Test public void pendingResumeRetainsIdWithoutRequiringNewTicket() {
+        assertTrue(SharePairingLifecycle.canAcknowledge(true,true,"pending","","resume"));
+        assertEquals("pending",SharePairingLifecycle.visibleCode("pending","resume"));
+        assertFalse(SharePairingLifecycle.canAcknowledge(true,true,"pending","  ",""));
+    }
+
+    @Test public void claimedLeaseDoesNotNeedConsumedJoinId() {
+        assertTrue(SharePairingLifecycle.canAcknowledge(true,false,"","resume",""));
+        assertTrue(SharePairingLifecycle.canAcknowledge(true,false,"","","resume"));
+        assertFalse(SharePairingLifecycle.canAcknowledge(true,false,"","",""));
+    }
 }

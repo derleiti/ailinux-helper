@@ -36,8 +36,7 @@ public final class TVMainActivity extends Activity {
         @Override public void onReceive(Context context, Intent intent) {
             String value = intent.getStringExtra("state");
             if (value != null && status != null) status.setText(value);
-            String code = intent.getStringExtra("pair_code");
-            if (code != null && pair != null) pair.setText(code.isEmpty() ? "No Share ID yet" : code);
+            refresh();
         }
     };
 
@@ -81,6 +80,8 @@ public final class TVMainActivity extends Activity {
             ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
         } catch (Exception ignored) {}
         refresh();
+        String serviceStatus=WorkspaceService.currentStatus();
+        if (!serviceStatus.isEmpty()) status.setText(serviceStatus);
     }
 
     @Override protected void onPause() {
@@ -175,7 +176,7 @@ public final class TVMainActivity extends Activity {
         state.setComputerControl(true);
         if (DeviceControlService.isReady()) {
             status.setText("Remote device control is enabled.");
-            startExecutor(WorkspaceService.ACTION_RECONNECT);
+            if(WorkspaceService.isActive()) startExecutor(WorkspaceService.ACTION_REFRESH_SHARE);
             refresh();
             return;
         }
@@ -198,7 +199,6 @@ public final class TVMainActivity extends Activity {
 
     private void generatePair() {
         // Generating a Share ID does not grant remote-control or vision rights.
-        state.clearCredentials();
         pair.setText("Requesting Share ID…");
         startExecutor(WorkspaceService.ACTION_NEW_PAIR);
     }
@@ -221,7 +221,6 @@ public final class TVMainActivity extends Activity {
             return;
         }
         state.setScreenObserveWanted(true);
-        state.setScreenObserve(true);
         Intent intent = new Intent(this, WorkspaceService.class)
                 .setAction(WorkspaceService.ACTION_ENABLE_SCREEN)
                 .putExtra(WorkspaceService.EXTRA_CAPTURE_RESULT, resultCode)
@@ -235,11 +234,11 @@ public final class TVMainActivity extends Activity {
     private void refresh() {
         if (state == null) return;
         if (pair != null) {
-            String code = state.pairCode();
+            String code = state.visiblePairCode();
             pair.setText(code == null || code.isEmpty() ? "No Share ID yet" : code);
         }
         if (controlButton != null) {
-            controlButton.setText(DeviceControlService.isReady()
+            controlButton.setText(state.computerControl()&&DeviceControlService.isReady()
                     ? "1 · Remote device control: READY"
                     : "1 · Enable remote device control");
         }

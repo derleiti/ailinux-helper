@@ -32,18 +32,22 @@ final class StateStore {
         // A pending Join ID and its durable resume credential can coexist.
         // Re-displaying/importing the same ID must not discard that credential.
         if (next.equals(pairCode())) return;
-        credentials.put("pair_code", next);
-        if (!next.isEmpty()) credentials.remove("resume_token");
+        credentials.replace("pair_code", next, next.isEmpty() ? null : "resume_token");
     }
     String pairCode() { return credentials.get("pair_code"); }
     void clearPairCode() { credentials.remove("pair_code"); }
-    String visiblePairCode() { return SharePairingLifecycle.visibleCode(pairCode(),resumeToken()); }
-    boolean hasCredentials() { return !resumeToken().isEmpty() || !pairCode().isEmpty(); }
+    String visiblePairCode() {
+        String[] snapshot=credentials.pairingSnapshot();
+        return SharePairingLifecycle.visibleCode(snapshot[0],snapshot[1]);
+    }
+    boolean hasCredentials() {
+        String[] snapshot=credentials.pairingSnapshot();
+        return !snapshot[0].isEmpty() || !snapshot[1].isEmpty();
+    }
     void setResumeToken(String token) { credentials.put("resume_token", token == null ? "" : token); }
     void setResumeCredential(String token) {
         String value = token == null ? "" : token;
-        credentials.put("resume_token", value);
-        credentials.remove("pair_code");
+        credentials.replace("resume_token", value, "pair_code");
     }
     String resumeToken() { return credentials.get("resume_token"); }
     void clearResumeToken() { credentials.remove("resume_token"); }
@@ -87,11 +91,9 @@ final class StateStore {
         if (!pairPresent && !resumePresent) return;
         try {
             if (resumePresent) {
-                credentials.put("resume_token", legacyResume);
-                credentials.remove("pair_code");
+                credentials.replace("resume_token", legacyResume, "pair_code");
             } else {
-                credentials.put("pair_code", legacyPair.trim().toUpperCase(Locale.ROOT));
-                credentials.remove("resume_token");
+                credentials.replace("pair_code", legacyPair.trim().toUpperCase(Locale.ROOT), "resume_token");
             }
             // Delete plaintext only after the encrypted write has committed.
             if (!prefs.edit().remove("pair_code").remove("resume_token").commit()) {

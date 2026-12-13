@@ -130,6 +130,14 @@ jobs:
         run: python3 -m unittest discover -s ../../scripts/tests
       - name: Compile and test Quest developer preview
         run: ./gradlew --no-daemon :questapp:testDebugUnitTest :questapp:assembleDebug :questapp:lintDebug
+      - name: Retain Android and TV test artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ailinux-helper-android-tv-test-builds
+          path: |
+            apps/android/app/build/outputs/apk/debug/app-debug.apk
+            apps/android/tvapp/build/outputs/apk/debug/tvapp-debug.apk
+          if-no-files-found: error
       - name: Upload Quest preview for on-device testing
         uses: actions/upload-artifact@v7
         with:
