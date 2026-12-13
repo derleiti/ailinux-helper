@@ -41,6 +41,29 @@ final class ProtocolClient extends WebSocketListener {
     private int preHandshakeTicketFailures;
     private boolean advertisedDisplayReady;
     private final ShareHealthPolicy shareHealth=new ShareHealthPolicy();
+    private final QuestShareStatus questShare=new QuestShareStatus();
+    private boolean advertisedQuestAppGrant;
+    private boolean isQuest(){return HelperEdition.isQuest(context.getPackageName());}
+    private boolean localInputReady(){
+        return hidReady()||(state.computerControl()&&DeviceControlService.isReady());
+    }
+    synchronized String questCapabilitySummary(){
+        return questShare.summary(localInputReady())+"\nLocal capabilities: "+capabilities();
+    }
+    synchronized void refreshQuestCapabilities(){
+        if(!isQuest()||stopped.get()||!resumedSocket||!protocolConnected||!pairedLeaseAcknowledged)return;
+        // Never rotate or resume the transport for a local capability change.
+        shareRevision++;
+        shareDirty=true;
+        try{applyShareUpdate();}
+        catch(Exception e){closeTransport(false);scheduleReconnect("Quest capability update failed");}
+    }
+    private static java.util.Set<String> capabilitySet(JSONArray caps){
+        if(caps==null)return null;
+        java.util.Set<String> result=new java.util.TreeSet<>();
+        for(int i=0;i<caps.length();i++)result.add(caps.optString(i));
+        return result;
+    }
     private long shareSentAtMs;
     private boolean shareDirty = true;
     private final ScreenCapture screenCapture;
@@ -94,6 +117,7 @@ final class ProtocolClient extends WebSocketListener {
         shareRevision++;
         shareAcknowledged=false;
         pairedLeaseAcknowledged=false;
+        if(isQuest())questShare.reset();
         shareSentAtMs=0;
         shareDirty=true;
         cancelReconnect();cancelHandshakeWatchdog();cancelHealthWatchdog();
@@ -198,7 +222,7 @@ final class ProtocolClient extends WebSocketListener {
         return workspace;
     }
     private JSONObject deviceResources()throws Exception{JSONObject out=new JSONObject().put("platform","android").put("os_version",Build.VERSION.RELEASE).put("model",Build.MODEL).put("arch",Build.SUPPORTED_ABIS.length>0?Build.SUPPORTED_ABIS[0]:System.getProperty("os.arch","")).put("cpu_cores",Runtime.getRuntime().availableProcessors());if(HelperEdition.isQuest(context.getPackageName()))out.put("helper_edition","quest-preview").put("quest_runtime",QuestAppRuntime.runtimeInfo(context,(state.computerControl()&&DeviceControlService.isReady())||hidReady(),state.remoteCompute()));ActivityManager manager=(ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);if(manager!=null){ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();manager.getMemoryInfo(info);out.put("ram_bytes",info.totalMem);}return out;}
-    private JSONObject deviceInfo()throws Exception{if(!state.resourceAdvertise())throw new IllegalStateException("device info is not shared");JSONObject out=deviceResources();Intent battery=context.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));if(battery!=null){int level=battery.getIntExtra(BatteryManager.EXTRA_LEVEL,-1),scale=battery.getIntExtra(BatteryManager.EXTRA_SCALE,-1),status=battery.getIntExtra(BatteryManager.EXTRA_STATUS,-1),plugged=battery.getIntExtra(BatteryManager.EXTRA_PLUGGED,0),temperature=battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE),voltage=battery.getIntExtra(BatteryManager.EXTRA_VOLTAGE,-1);JSONObject b=new JSONObject().put("charging",status==BatteryManager.BATTERY_STATUS_CHARGING||status==BatteryManager.BATTERY_STATUS_FULL).put("plugged_usb",(plugged&BatteryManager.BATTERY_PLUGGED_USB)!=0).put("plugged_ac",(plugged&BatteryManager.BATTERY_PLUGGED_AC)!=0).put("plugged_wireless",Build.VERSION.SDK_INT>=17&&(plugged&BatteryManager.BATTERY_PLUGGED_WIRELESS)!=0);if(level>=0&&scale>0)b.put("level_percent",Math.round(level*1000f/scale)/10.0);if(temperature!=Integer.MIN_VALUE)b.put("temperature_c",temperature/10.0);if(voltage>=0)b.put("voltage_mv",voltage);out.put("battery",b);}UsbManager usb=(UsbManager)context.getSystemService(Context.USB_SERVICE);if(usb!=null)out.put("usb_host_devices",usb.getDeviceList().size());return out;}
+    private JSONObject deviceInfo()throws Exception{if(!state.resourceAdvertise())throw new IllegalStateException("device info is not shared");JSONObject out=deviceResources();Intent battery=context.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));if(battery!=null){int level=battery.getIntExtra(BatteryManager.EXTRA_LEVEL,-1),scale=battery.getIntExtra(BatteryManager.EXTRA_SCALE,-1),status=battery.getIntExtra(BatteryManager.EXTRA_STATUS,-1),plugged=battery.getIntExtra(BatteryManager.EXTRA_PLUGGED,0),temperature=battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE),voltage=battery.getIntExtra(BatteryManager.EXTRA_VOLTAGE,-1);JSONObject b=new JSONObject().put("charging",status==BatteryManager.BATTERY_STATUS_CHARGING||status==BatteryManager.BATTERY_STATUS_FULL).put("plugged_usb",(plugged&BatteryManager.BATTERY_PLUGGED_USB)!=0).put("plugged_ac",(plugged&BatteryManager.BATTERY_PLUGGED_AC)!=0).put("plugged_wireless",Build.VERSION.SDK_INT>=17&&(plugged&BatteryManager.BATTERY_PLUGGED_WIRELESS)!=0);if(level>=0&&scale>0)b.put("level_percent",Math.round(level*1000f/scale)/10.0);if(temperature!=Integer.MIN_VALUE)b.put("temperature_c",temperature/10.0);if(voltage>=0)b.put("voltage_mv",voltage);out.put("battery",b);}UsbManager usb=(UsbManager)context.getSystemService(Context.USB_SERVICE);if(usb!=null)out.put("usb_host_devices",usb.getDeviceList().size());if(isQuest())out.put("quest_share_status",questCapabilitySummary());return out;}
     private JSONObject nativeShareProfile(boolean accessibilityControl,boolean hidReady,boolean display)throws Exception{JSONObject resources=new JSONObject().put("advertise",state.resourceAdvertise());if(state.resourceAdvertise())resources.put("inventory",deviceResources());boolean controlRequested=state.computerControl();boolean accessibilityReady=DeviceControlService.isReady();boolean control=accessibilityControl||hidReady;boolean questAppGrant=QuestAppRuntime.isGranted(context);return new JSONObject().put("visibility",state.visibility()).put("clipboard",new JSONObject().put("read",state.clipboardRead()).put("write",state.clipboardWrite())).put("display",new JSONObject().put("observe",display).put("control",control)).put("device",new JSONObject().put("observe",false).put("requested",controlRequested||questAppGrant||hidReady).put("accessibility_ready",accessibilityReady).put("hid_input_ready",hidReady).put("app_control_only",questAppGrant&&!control).put("control",control||questAppGrant)).put("resources",resources).put("compute",new JSONObject().put("remote_requested",state.remoteCompute()).put("runtime","triforce_docker").put("available",state.remoteCompute()).put("ephemeral",true).put("internet","public_only").put("workspace_path","~/workspace"));}
     private synchronized void connect(){
         if(stopped.get()||!connecting.compareAndSet(false,true))return;
@@ -423,6 +447,12 @@ final class ProtocolClient extends WebSocketListener {
                     listener.onPairCode(waiting?state.visiblePairCode():"");
                     shareAcknowledged=true;
                     pairedLeaseAcknowledged=!waiting;
+                    if(isQuest()){
+                        questShare.acknowledged(resumedSocket&&!waiting,p.optJSONArray("capabilities")==null
+                                ?null:capabilitySet(p.optJSONArray("capabilities")));
+                        BugReporter.log("quest_share_ack","attached="+(resumedSocket&&!waiting)
+                                +" input="+questShare.inputState(localInputReady()));
+                    }
                     shareSentAtMs=0;
                     QuestShizukuSupport.setHidTransportReady(resumedSocket&&protocolConnected&&!waiting
                             &&state.screenObserve()&&screenCapture!=null&&screenCapture.isVisionActive());
@@ -441,7 +471,16 @@ final class ProtocolClient extends WebSocketListener {
                         sendShare(socket);
                     }
                     return;
+                case "workspace/revoked":
+                    if(!isQuest())return;
+                    // A server-side revoke is not a request to recreate consent.
+                    stop(false);
+                    state.setExecutorWanted(false);
+                    state.clearCredentials();
+                    listener.onState("Quest share revoked · local approval required");
+                    return;
                 case "workspace/detached":
+                    if(isQuest())questShare.reset();
                     pairedLeaseAcknowledged=false;
                     QuestShizukuSupport.setHidTransportReady(false);
                     listener.onState("AI detached · lease retained");return;
@@ -483,7 +522,20 @@ final class ProtocolClient extends WebSocketListener {
         boolean display=displayReady();
         JSONArray caps=capabilities(access,hid,display);
         String mode=workspaceMode();
-        requireQueued(socket,new JSONObject().put("jsonrpc","2.0").put("method","workspace/share").put("params",new JSONObject().put("task","").put("visibility",state.visibility()).put("access_mode",mode).put("mode",mode).put("capabilities",caps).put("resources",new JSONObject().put("workspace",new JSONObject().put("enabled",workspace!=null).put("mode",mode)).put("native",nativeShareProfile(access,hid,display)))));
+        JSONObject nativeProfile=nativeShareProfile(access,hid,display);
+        JSONObject resources=new JSONObject().put("workspace",new JSONObject().put("enabled",workspace!=null).put("mode",mode));
+        JSONObject params=new JSONObject().put("task","").put("visibility",state.visibility())
+                .put("access_mode",mode).put("mode",mode).put("capabilities",caps).put("resources",resources);
+        // TriForce build_share_manifest reads resources.native. Preserve the
+        // legacy shape for other editions; Quest must send the canonical grant.
+        if(isQuest())resources.put("native",nativeProfile);
+        else params.put("native",nativeProfile);
+        requireQueued(socket,new JSONObject().put("jsonrpc","2.0").put("method","workspace/share").put("params",params));
+        if(isQuest()){
+            questShare.sent(capabilitySet(caps),android.os.SystemClock.elapsedRealtime());
+            advertisedQuestAppGrant=QuestAppRuntime.isGranted(context);
+            BugReporter.log("quest_share_sent","hid_ready="+hid+" capabilities="+caps);
+        }
         advertisedDeviceControlReady=access;
         advertisedHidReady=hid;
         advertisedDisplayReady=display;
@@ -552,7 +604,8 @@ final class ProtocolClient extends WebSocketListener {
                     closeTransport(false);scheduleReconnect("Executor heartbeat timeout");return;
                 }
                 boolean access=state.computerControl()&&DeviceControlService.isReady();
-                if(access!=advertisedDeviceControlReady||hidReady()!=advertisedHidReady||displayReady()!=advertisedDisplayReady){
+                if(access!=advertisedDeviceControlReady||hidReady()!=advertisedHidReady||displayReady()!=advertisedDisplayReady
+                        ||(isQuest()&&QuestAppRuntime.isGranted(context)!=advertisedQuestAppGrant)){
                     shareDirty=true;
                 }
                 try{
@@ -565,6 +618,8 @@ final class ProtocolClient extends WebSocketListener {
                     }
                     // Reconcile on the same acknowledged lease, never generate a new ID.
                     if(shareHealth.reannounceDue(now,resumedSocket,pairedLeaseAcknowledged,shareAcknowledged,displayReady()))shareDirty=true;
+                    if(isQuest()&&questShare.refreshDue(now,resumedSocket&&pairedLeaseAcknowledged,hidReady(),shareAcknowledged))
+                        shareDirty=true;
                     if(shareDirty)applyShareUpdate();
                     if(socket==ws){
                         requireQueued(socket,new JSONObject().put("jsonrpc","2.0").put("method","ping")

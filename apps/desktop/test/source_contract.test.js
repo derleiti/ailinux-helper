@@ -771,3 +771,23 @@ test('share registration shows real progress and can cancel without stopping cap
   assert.doesNotMatch(cancel,/stop\(true\)|clearCredentials|screenCapture|createPairTicket/);
   assert.match(service,/if\(ACTION_CANCEL_PAIR\.equals\(action\)\)\{\s*if\(client\.cancelPendingPairing\(\)\)/);
 });
+
+test('Quest HID uses canonical native grants and never assumes accessibility or launcher permission',()=>{
+  const root=path.join(__dirname,'../../android/app/src/main/java/me/ailinux/workspace');
+  const protocol=fs.readFileSync(path.join(root,'ProtocolClient.java'),'utf8');
+  const service=fs.readFileSync(path.join(root,'WorkspaceService.java'),'utf8');
+  const hid=fs.readFileSync(path.join(__dirname,'../../android/questapp/src/main/java/me/ailinux/workspace/QuestHidSession.java'),'utf8');
+  assert.match(protocol,/if\(inputReady\)out\.put\("computer_observe"\);if\(inputReady\|\|hidReady\)out\.put\("computer_input"\)/);
+  assert.match(protocol,/if\(QuestControlPolicy\.appOpsReady\(inputReady,QuestAppRuntime\.isGranted\(context\)\)\)out\.put\("app_ops"\)/);
+  assert.match(protocol,/if\(isQuest\(\)\)resources\.put\("native",nativeProfile\);\s*else params\.put\("native",nativeProfile\)/);
+  assert.match(protocol,/boolean control=accessibilityControl\|\|hidReady;/);
+  assert.match(protocol,/questShare\.acknowledged\(resumedSocket&&!waiting,p\.optJSONArray\("capabilities"\)==null/);
+  const refresh=protocol.slice(protocol.indexOf('synchronized void refreshQuestCapabilities()'),protocol.indexOf('private static java.util.Set<String> capabilitySet'));
+  assert.match(refresh,/!resumedSocket\|\|!protocolConnected\|\|!pairedLeaseAcknowledged/);
+  assert.match(refresh,/shareDirty=true/);
+  assert.doesNotMatch(refresh,/requestNewId|createPairTicket|startNewPairing|resumeExistingTransport/);
+  assert.match(service,/if\(activeQuestClient==target\)target\.refreshQuestCapabilities\(\)/);
+  assert.match(hid,/changed\("active; both virtual input devices verified"\)/);
+  assert.match(hid,/changed\("revoked: "\+reason\)/);
+  assert.match(hid,/foreground_verified=false/);
+});

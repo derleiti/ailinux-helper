@@ -51,14 +51,19 @@ final class QuestHidSession {
         } catch (RuntimeException e) { return false; }
     }
 
-    private boolean eligible() {
-        if (!connection.ready() || !WorkspaceService.isActive() || !state.screenObserve()) return false;
-        PowerManager power = context.getSystemService(PowerManager.class);
-        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
-        return QuestHidLifetime.eligible(connection.ready(), WorkspaceService.isActive(),
-                state.screenObserve() && WorkspaceService.isVisionActive(), authorizedShell(),
-                power != null && power.isInteractive(),
-                keyguard != null && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked());
+    private String blocker() {
+        PowerManager power=context.getSystemService(PowerManager.class);
+        KeyguardManager keyguard=context.getSystemService(KeyguardManager.class);
+        return QuestHidReadiness.blocker(connection.ready(),WorkspaceService.isActive(),
+                state.screenObserve()&&WorkspaceService.isVisionActive(),authorizedShell(),
+                power!=null&&power.isInteractive(),
+                keyguard!=null&&!keyguard.isKeyguardLocked()&&!keyguard.isDeviceLocked());
+    }
+    private boolean eligible(){return blocker().isEmpty();}
+
+    private void changed(String reason) {
+        BugReporter.log("quest_hid_state",reason);
+        WorkspaceService.refreshQuestCapabilities();
     }
 
     synchronized void setTransportReady(boolean value) {
@@ -90,6 +95,7 @@ final class QuestHidSession {
         Session s = new Session(++generation, consentEpoch);
         current = s;
         detail = "Registering temporary virtual mouse and keyboard…";
+        BugReporter.log("quest_hid_state","local consent accepted; registering devices");
         return s;
     }
 
@@ -101,6 +107,7 @@ final class QuestHidSession {
         s.active = false;
         detail = reason;
         main.post(s::cleanup);
+        changed("revoked: "+reason);
     }
 
     private synchronized void revoke(Session expected, String reason) {
@@ -115,6 +122,9 @@ final class QuestHidSession {
                 .put("transport_ready", connection.ready())
                 .put("requires_live_vision", true)
                 .put("local_opt_in_required", true)
+                .put("readiness_blocker",blocker())
+                .put("local_status",active?"active":s==null?"inactive":"registering")
+                .put("status_detail",detail)
                 .put("session_lifetime", "while_connected")
                 .put("session_remaining_ms", active ? JSONObject.NULL : 0)
                 .put("session_elapsed_ms", active && s != null
@@ -127,6 +137,14 @@ final class QuestHidSession {
     }
 
     void addControls(Activity activity, LinearLayout layout) {
+        TextView installedVersion = new TextView(activity);
+        try {
+            android.content.pm.PackageInfo info=context.getPackageManager().getPackageInfo(context.getPackageName(),0);
+            installedVersion.setText("Installed Quest Helper: "+info.versionName+" (versionCode "+info.getLongVersionCode()+")");
+        } catch (PackageManager.NameNotFoundException e) {
+            installedVersion.setText("Installed Quest Helper version unavailable");
+        }
+        layout.addView(installedVersion);
         TextView label = new TextView(activity);
         label.setText(detail);
         Button start = new Button(activity);
@@ -137,9 +155,12 @@ final class QuestHidSession {
             @Override public void run() {
                 if (!label.isAttachedToWindow()) return;
                 Session s = current;
-                label.setText(s == null ? detail + "\nRequires Shizuku authorization, Live Vision and a connected AI."
-                        : ready() ? "Virtual HID active while connected. Stop here or in the Helper notification."
-                        : detail);
+                String blocked=blocker();
+                String local=s!=null&&ready()?"Virtual HID active · "+Math.max(0,(SystemClock.elapsedRealtime()-s.startedAt)/1000L)
+                        +" s · valid while this AI connection remains authorized. STOP HID to end."
+                        : detail+"\n"+(!blocked.isEmpty()?blocked:s==null?"Tap Allow HID control while connected.":"Waiting for virtual mouse and keyboard registration.");
+                label.setText(local+"\n"+WorkspaceService.questCapabilitySummary()
+                        +"\nApp launch is a separate local checkbox. Accessibility observation is not provided by HID.");
                 start.setEnabled(s == null && eligible());
                 stop.setEnabled(s != null);
                 main.postDelayed(this, 1000);
@@ -166,6 +187,10 @@ final class QuestHidSession {
         layout.addView(label);
         layout.addView(start);
         layout.addView(stop);
+        Button refresh=new Button(activity);
+        refresh.setText("Refresh capabilities (same lease)");
+        refresh.setOnClickListener(v->WorkspaceService.refreshQuestCapabilities());
+        layout.addView(refresh);
     }
 
     private final class Session implements ServiceConnection {
@@ -247,6 +272,7 @@ final class QuestHidSession {
                     main.removeCallbacks(timeout);
                     active = true;
                     detail = "Virtual HID active; updating shared capabilities.";
+                    changed("active; both virtual input devices verified");
                 });
             });
         }
@@ -346,6 +372,7 @@ final class QuestHidSession {
             default:
                 throw new IllegalArgumentException("Unsupported Quest HID action: use move, click, double_click, scroll or key");
         }
+        BugReporter.log("quest_hid_input","action="+action+" submitted=true foreground_verified=false");
         return new JSONObject().put("ok",true).put("input_submitted",true)
                 .put("backend","quest_shizuku_hid").put("action",action)
                 .put("foreground_verified",false).put("next_observation","vision_observe");

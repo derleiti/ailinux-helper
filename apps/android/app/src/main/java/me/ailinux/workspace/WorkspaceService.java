@@ -18,6 +18,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
     private static volatile String currentStatus="";
     private static volatile ScreenCapture activeCapture;
     private ProtocolClient client;
+    private static volatile ProtocolClient activeQuestClient;
     private ScreenCapture screenCapture;
     private StateStore state;
     private PowerManager.WakeLock wakeLock;
@@ -56,6 +57,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         }));
         activeCapture=screenCapture;
         client=new ProtocolClient(this,this,screenCapture);
+        if(HelperEdition.isQuest(getPackageName()))activeQuestClient=client;
         connectivityManager=getSystemService(ConnectivityManager.class);
         if(connectivityManager!=null){
             networkCallback=new ConnectivityManager.NetworkCallback(){
@@ -197,6 +199,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         active=false;
         currentStatus="";
         activeCapture=null;
+        if(activeQuestClient==client)activeQuestClient=null;
         if(state!=null&&state.executorWanted())scheduleRecoveryAlarm(this,5000L);
         if(connectivityManager!=null&&networkCallback!=null){try{connectivityManager.unregisterNetworkCallback(networkCallback);}catch(Exception ignored){}}
         if(client!=null)client.stop(false);
@@ -204,6 +207,16 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         if(state!=null){state.setScreenActivationPending(false);state.setScreenObserve(false);}
         releaseWakeLock();
         super.onDestroy();
+    }
+    static void refreshQuestCapabilities(){
+        ProtocolClient target=activeQuestClient;
+        if(target!=null)new Handler(Looper.getMainLooper()).post(()->{
+            if(activeQuestClient==target)target.refreshQuestCapabilities();
+        });
+    }
+    static String questCapabilitySummary(){
+        ProtocolClient target=activeQuestClient;
+        return target==null?"No active Quest workspace connection":target.questCapabilitySummary();
     }
     static boolean isActive(){return active;}
     static String currentStatus(){return active?currentStatus:"";}
