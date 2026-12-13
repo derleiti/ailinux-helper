@@ -56,6 +56,41 @@ or capture pickers are reported instead of crashing. Do not modify secure
 system settings to bypass consent. Termux remains device-local and SSH is an
 independently authorized development connection.
 
+### Quest app launch and runtime diagnostics
+
+The Quest edition can share a separate, process-local app-list/launch grant.
+Enable **Allow remote Quest app listing and launch** in the Helper after
+pairing; the grant is revoked on disconnect, a new pairing or process restart.
+The existing Android Accessibility grant is still required for semantic UI
+observation, gestures, text and navigation. The app-only grant must never
+advertise computer_input or computer_observe or enable display control.
+
+With the separate grant, app_ops list returns visible launcher packages,
+including VR launcher intents where available. Launch/focus accepts an exact
+package from that list and requires the Helper Activity to be resumed and
+focused. A submitted intent does not prove that the target reached foreground;
+verify on the headset. Force-stop, arbitrary URLs and automatic updates are
+not part of this restricted adapter. Revocation is checked again on dispatch.
+No shell, hidden API, secure-setting modification or global XR input injection
+is used. The existing server device-control grant covers app_ops only when
+that capability is advertised; display control remains separate.
+
+With device resource sharing enabled, device_info reports Quest feature flags
+and input/app-grant readiness. These are runtime feature checks, not proof of
+Meta SDK binding or access to other apps. Remote compute remains the isolated
+TriForce Docker sandbox, never a Quest host shell. Meta Spatial/Interaction SDK
+inputs are scoped to an application's own experience; they do not supply a
+system-wide remote control API.
+
+References: https://developers.meta.com/vr/documentation/android-apps/features-overview/ ;
+https://developers.meta.com/vr/documentation/android-apps/spatial-sdk/spatial-sdk-inputs-controllers/ ;
+https://developer.android.com/about/versions/14/behavior-changes-14
+
+Hardware acceptance: after granting app launch, verify app_ops list, launch a
+known harmless app while the Helper has focus, confirm foreground visually,
+verify launch refusal when unfocused, revoke the grant, and ensure the old
+capability is rejected. Test pairing, projection and reconnect regression.
+
 The next release requires `android-quest` as part of the complete platform matrix. Before publishing that release, verify
 on an actual headset: panel launch/resizing, one-time Share ID and resume,
 background/sleep behavior, MediaProjection scope and revocation, available input
