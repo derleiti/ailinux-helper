@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerate release.json from a trusted local AILinux Helper artifact mirror."""
 from __future__ import annotations
-import argparse, hashlib, json
+import argparse, hashlib, json, re
 from pathlib import Path
 
 ARTIFACTS = {
@@ -36,21 +36,26 @@ def digest(path: Path) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", required=True)
+    parser.add_argument("--android-preview-version", help="Explicit Quest/TV RC version for a mixed release")
     parser.add_argument("--release-dir", required=True, type=Path)
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     version = args.version.removeprefix("v")
+    preview = args.android_preview_version
+    if preview and not re.fullmatch(re.escape(version) + r"-rc\.[1-9][0-9]*", preview):
+        parser.error("Android preview must be an RC of the selected release version")
     root = args.repo_root.resolve()
     artifacts = {}
     missing = []
     for platform, (template, media_type) in ARTIFACTS.items():
-        path = args.release_dir / template.format(v=version)
+        artifact_version = preview if preview and platform in {"android-tv", "android-quest"} else version
+        path = args.release_dir / template.format(v=artifact_version)
         if not path.is_file() or path.stat().st_size == 0:
             missing.append(str(path))
             continue
         artifacts[platform] = {
-            "version": version,
+            "version": artifact_version,
             "filename": path.name,
             "media_type": media_type,
             "size": path.stat().st_size,

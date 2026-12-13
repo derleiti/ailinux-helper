@@ -28,6 +28,7 @@ final class AndroidAppOps {
             case "focus": return launch(context, app, action);
             case "open_url": return openUrl(context, args.optString("url", ""));
             case "update_helper": {
+                if (HelperEdition.isQuest(context.getPackageName())) throw new IllegalArgumentException("Install Quest updates manually from the Quest download endpoint");
                 boolean tv = context.getPackageName().endsWith(".tv");
                 String updateUrl = tv
                         ? "https://api.ailinux.me/v1/mcp/helper/android-tv"

@@ -24,56 +24,77 @@ final class SecureCredentialStore {
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    synchronized void put(String name, String value) {
-        String normalized = value == null ? "" : value;
-        if (normalized.isEmpty()) {
-            remove(name);
-            return;
-        }
-        try {
-            SecretKey key = getOrCreateKey();
-            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.ENCRYPT_MODE, key);
-            byte[] ciphertext = cipher.doFinal(normalized.getBytes(StandardCharsets.UTF_8));
-            String iv = Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP);
-            String body = Base64.encodeToString(ciphertext, Base64.NO_WRAP);
-            if (!prefs.edit().putString(name + ".iv", iv).putString(name + ".ct", body).commit()) {
-                throw new IllegalStateException("secure credential commit failed");
+    private static final Object LOCK = new Object();
+
+    void put(String name, String value) { replace(name, value, null); }
+
+    /** Encrypt and commit the replacement before removing an older credential. */
+    void replace(String name, String value, String removeName) {
+        synchronized (LOCK) {
+            String normalized = value == null ? "" : value;
+            try {
+                SharedPreferences.Editor editor = prefs.edit();
+                if (normalized.isEmpty()) {
+                    editor.remove(name + ".iv").remove(name + ".ct");
+                } else {
+                    SecretKey key = getOrCreateKey();
+                    Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+                    cipher.init(Cipher.ENCRYPT_MODE, key);
+                    byte[] ciphertext = cipher.doFinal(normalized.getBytes(StandardCharsets.UTF_8));
+                    editor.putString(name + ".iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
+                            .putString(name + ".ct", Base64.encodeToString(ciphertext, Base64.NO_WRAP));
+                }
+                if (removeName != null) editor.remove(removeName + ".iv").remove(removeName + ".ct");
+                if (!editor.commit()) throw new IllegalStateException("secure credential commit failed");
+            } catch (Exception e) {
+                throw new IllegalStateException("secure credential write failed", e);
             }
-        } catch (Exception e) {
-            throw new IllegalStateException("secure credential write failed", e);
         }
     }
 
-    synchronized String get(String name) {
-        String iv = prefs.getString(name + ".iv", "");
-        String body = prefs.getString(name + ".ct", "");
-        if (iv == null || body == null || iv.isEmpty() || body.isEmpty()) return "";
-        try {
-            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-            ks.load(null);
-            java.security.Key key = ks.getKey(KEY_ALIAS, null);
-            if (!(key instanceof SecretKey)) throw new IllegalStateException("credential key unavailable");
-            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.DECRYPT_MODE, (SecretKey) key,
-                new GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)));
-            byte[] clear = cipher.doFinal(Base64.decode(body, Base64.NO_WRAP));
-            return new String(clear, StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            // Fail closed: never return ciphertext, stale plaintext, or a guessed value.
-            return "";
+    String get(String name) {
+        synchronized (LOCK) {
+            String iv = prefs.getString(name + ".iv", "");
+            String body = prefs.getString(name + ".ct", "");
+            if (iv == null || body == null || iv.isEmpty() || body.isEmpty()) return "";
+            try {
+                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                ks.load(null);
+                java.security.Key key = ks.getKey(KEY_ALIAS, null);
+                if (!(key instanceof SecretKey)) throw new IllegalStateException("credential key unavailable");
+                Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+                cipher.init(Cipher.DECRYPT_MODE, (SecretKey) key,
+                    new GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)));
+                byte[] clear = cipher.doFinal(Base64.decode(body, Base64.NO_WRAP));
+                return new String(clear, StandardCharsets.UTF_8);
+            } catch (Exception e) {
+                // Fail closed; do not silently reuse plaintext or recreate a key.
+                BugReporter.log("credential_read_failed", e.getClass().getSimpleName());
+                return "";
+            }
         }
     }
 
-    synchronized void remove(String name) {
-        if (!prefs.edit().remove(name + ".iv").remove(name + ".ct").commit()) {
-            throw new IllegalStateException("secure credential removal failed");
+    void remove(String name) { replace(name, "", null); }
+
+    void clear() {
+        synchronized (LOCK) {
+            if (!prefs.edit().clear().commit())
+                throw new IllegalStateException("secure credential clear failed");
         }
     }
 
-    synchronized void clear() {
-        if (!prefs.edit().clear().commit()) {
-            throw new IllegalStateException("secure credential clear failed");
+    /** Presence is independent of the ability to decrypt; never returns secret material. */
+    boolean hasPairingMaterial() {
+        synchronized (LOCK) {
+            return prefs.contains("pair_code.iv") || prefs.contains("pair_code.ct")
+                    || prefs.contains("resume_token.iv") || prefs.contains("resume_token.ct");
+        }
+    }
+
+    String[] pairingSnapshot() {
+        synchronized (LOCK) {
+            return new String[]{get("pair_code"), get("resume_token")};
         }
     }
 

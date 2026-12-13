@@ -10,6 +10,13 @@ public final class RecoveryReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context,Intent intent){
         StateStore state=new StateStore(context);
         if(!state.executorWanted())return;
+        if(!state.hasCredentials()&&!WorkspaceService.isActive()){
+            // A temporarily unreadable Keystore is not an absent lease.
+            // Retry only the existing credential, never create a new ticket.
+            if(state.hasStoredCredentials())WorkspaceService.scheduleRecoveryAlarm(context,10*60*1000L);
+            else state.setExecutorWanted(false);
+            return;
+        }
         if(WorkspaceService.isActive()){
             WorkspaceService.scheduleRecoveryAlarm(context,10*60*1000L);
             return;

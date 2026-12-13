@@ -29,8 +29,8 @@ android {
         applicationId 'me.ailinux.workspace'
         minSdk 26
         targetSdk 35
-        versionCode 48
-        versionName '2.90.44'
+        versionCode 58
+        versionName '2.91.1'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     buildTypes {
@@ -47,6 +47,7 @@ android {
 }
 
 dependencies {
+    implementation 'com.google.zxing:core:3.5.3'
     implementation 'androidx.core:core:1.15.0'
     implementation 'androidx.documentfile:documentfile:1.0.1'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'

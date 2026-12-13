@@ -13,6 +13,7 @@ import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
@@ -39,6 +40,8 @@ final class ScreenCapture {
 
     private final Context context;
     private final Runnable onProjectionStopped;
+    private final Runnable onProjectionChanged;
+    private final CaptureContinuity continuity = new CaptureContinuity();
     private final HandlerThread thread;
     private final Handler handler;
     private MediaProjection projection;
@@ -63,9 +66,10 @@ final class ScreenCapture {
     private int latestHeight = 0;
     private byte[] latestJpeg;
 
-    ScreenCapture(Context context, Runnable onProjectionStopped) {
+    ScreenCapture(Context context, Runnable onProjectionStopped, Runnable onProjectionChanged) {
         this.context = context.getApplicationContext();
         this.onProjectionStopped = onProjectionStopped;
+        this.onProjectionChanged = onProjectionChanged;
         thread = new HandlerThread("ailinux-live-vision");
         thread.start();
         handler = new Handler(thread.getLooper());
@@ -76,15 +80,23 @@ final class ScreenCapture {
     }
 
     synchronized boolean isVisionActive() {
-        return isReady() && liveVision;
+        return isReady() && liveVision && !continuity.paused();
+    }
+
+    synchronized String captureLabel() {
+        if (!isReady()) return "Display not authorized";
+        if (continuity.paused()) return "Display authorized · system paused; waiting for resume";
+        return liveVision ? "Vision authorized and active" : "Display authorized · Live Vision paused";
     }
 
     synchronized void start(int resultCode, Intent data) throws Exception {
-        stopLocked(true);
+        stopLocked("replacement");
         MediaProjectionManager manager = (MediaProjectionManager) context.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         if (manager == null) throw new IllegalStateException("MediaProjection service unavailable");
         MediaProjection next = manager.getMediaProjection(resultCode, data);
         if (next == null) throw new IllegalStateException("screen capture permission was not granted");
+        projection = next;
+        continuity.start(SystemClock.elapsedRealtime());
 
         DisplayMetrics metrics = new DisplayMetrics();
         WindowManager windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
@@ -94,7 +106,6 @@ final class ScreenCapture {
         height = Math.max(1, metrics.heightPixels);
         densityDpi = Math.max(1, metrics.densityDpi);
 
-        projection = next;
         final MediaProjection ownedProjection = next;
         projection.registerCallback(new MediaProjection.Callback() {
             @Override public void onCapturedContentResize(int newWidth, int newHeight) {
@@ -107,8 +118,9 @@ final class ScreenCapture {
             @Override public void onStop() {
                 synchronized (ScreenCapture.this) {
                     if (projection != ownedProjection) return;
-                    releaseDisplayLocked();
                     projection = null;
+                    recordProjectionEndLocked("system_projection_stop");
+                    releaseDisplayLocked();
                     clearFrameLocked();
                 }
                 if (onProjectionStopped != null) onProjectionStopped.run();
@@ -124,15 +136,46 @@ final class ScreenCapture {
                 densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.getSurface(),
-                null,
+                new VirtualDisplay.Callback() {
+                    @Override public void onPaused() {
+                        synchronized (ScreenCapture.this) {
+                            if (projection != ownedProjection || !isReady() || !continuity.pause()) return;
+                            frames.invalidate(false);
+                            notifyAll();
+                        }
+                        // A system pause preserves projection consent, but not blind HID control.
+                        QuestShizukuSupport.setHidTransportReady(false);
+                        BugReporter.log("capture_system_paused", "awaiting_system_resume");
+                        if (onProjectionChanged != null) onProjectionChanged.run();
+                    }
+
+                    @Override public void onResumed() {
+                        synchronized (ScreenCapture.this) {
+                            if (projection != ownedProjection || !isReady() || !continuity.resume()) return;
+                            frames.invalidate(liveVision);
+                            notifyAll();
+                        }
+                        BugReporter.log("capture_system_resumed", "same_projection");
+                        if (onProjectionChanged != null) onProjectionChanged.run();
+                    }
+
+                    @Override public void onStopped() {
+                        synchronized (ScreenCapture.this) {
+                            if (projection != ownedProjection) return;
+                            stopLocked("system_virtual_display_stop");
+                        }
+                        if (onProjectionStopped != null) onProjectionStopped.run();
+                    }
+                },
                 handler);
         if (virtualDisplay == null) {
-            stopLocked(true);
+            stopLocked("display_create_failed");
             throw new IllegalStateException("could not create screen capture display");
         }
         liveVision = true;
         frames.requestFrame();
         boostUntilMs = System.currentTimeMillis() + ACTIVE_BURST_MS;
+        BugReporter.log("capture_started", "user_authorized");
     }
 
     private void resizeDisplayLocked(int newWidth, int newHeight) {
@@ -187,6 +230,8 @@ final class ScreenCapture {
                 image = source.acquireLatestImage();
                 if (image == null) return;
                 inFlightReader = source;
+                if (continuity.paused()) return;
+                continuity.frameReceived(SystemClock.elapsedRealtime());
                 long interval = frameIntervalMs(now < boostUntilMs ? activeFps : idleFps);
                 if (!frames.begin(liveVision, now, interval)) return;
                 edge = maxEdge;
@@ -289,6 +334,7 @@ final class ScreenCapture {
 
     synchronized JSONObject visionStop() throws Exception {
         liveVision = false;
+        BugReporter.log("capture_stream_paused", "explicit_vision_stop");
         frames.invalidate(false);
         notifyAll();
         return visionStatus();
@@ -298,8 +344,15 @@ final class ScreenCapture {
         long now = System.currentTimeMillis();
         return new JSONObject()
                 .put("ok", true)
-                .put("active", isReady() && liveVision)
+                .put("active", isVisionActive())
                 .put("capture_ready", isReady())
+                .put("stream_requested", liveVision && isReady())
+                .put("system_paused", continuity.paused())
+                .put("projection_state", continuity.state())
+                .put("projection_elapsed_ms", continuity.elapsedMs(SystemClock.elapsedRealtime()))
+                .put("frame_delivery_age_ms", continuity.deliveryAgeMs(SystemClock.elapsedRealtime()) < 0
+                        ? JSONObject.NULL : continuity.deliveryAgeMs(SystemClock.elapsedRealtime()))
+                .put("last_projection_end_reason", continuity.endReason())
                 .put("frame_id", frames.frameId())
                 .put("scene_id", frames.sceneId())
                 .put("frame_age_ms", latestTimestampMs == 0 ? JSONObject.NULL : Math.max(0, now - latestTimestampMs))
@@ -325,6 +378,7 @@ final class ScreenCapture {
 
         synchronized (this) {
             if (!isReady()) throw new IllegalStateException("display observation is not active");
+            if (continuity.paused()) throw new IllegalStateException("Display remains authorized but is temporarily paused by Android");
             if (!liveVision) throw new IllegalStateException("live vision is stopped; call vision_start first");
             final MediaProjection observedProjection = projection;
             if (latestJpeg == null || (waitMs > 0 && after >= frames.frameId())) frames.requestFrame();
@@ -352,13 +406,14 @@ final class ScreenCapture {
     }
 
     private void checkObservationLocked(MediaProjection observedProjection) {
-        if (projection != observedProjection || !isReady() || !liveVision)
+        if (projection != observedProjection || !isVisionActive())
             throw new IllegalStateException("live vision session changed while waiting for a frame");
     }
 
     JSONObject screenshot() throws Exception {
         synchronized (this) {
             if (!isReady()) throw new IllegalStateException("display observation is not active");
+            if (continuity.paused()) throw new IllegalStateException("Display remains authorized but is temporarily paused by Android");
             final MediaProjection observedProjection = projection;
             if (latestJpeg == null || LiveVisionFrameState.isStale(latestTimestampMs, System.currentTimeMillis())) {
                 frames.requestFrame();
@@ -367,7 +422,7 @@ final class ScreenCapture {
                     long remainingNs = deadline - System.nanoTime();
                     if (remainingNs <= 0) break;
                     wait(Math.max(1, TimeUnit.NANOSECONDS.toMillis(remainingNs)));
-                    if (projection != observedProjection || !isReady())
+                    if (projection != observedProjection || !isReady() || continuity.paused())
                         throw new IllegalStateException("screen capture session changed while waiting for a frame");
                     if (latestJpeg == null || LiveVisionFrameState.isStale(latestTimestampMs, System.currentTimeMillis()))
                         frames.requestFrame();
@@ -403,17 +458,25 @@ final class ScreenCapture {
     }
 
     synchronized void stop() {
-        stopLocked(true);
+        stopLocked("explicit_local_stop");
     }
 
     synchronized void shutdown() {
-        stopLocked(true);
+        stopLocked("service_destroyed");
         thread.quitSafely();
     }
 
-    private void stopLocked(boolean intentional) {
+    private void recordProjectionEndLocked(String reason) {
+        if (!continuity.running()) return;
+        long elapsed = continuity.elapsedMs(SystemClock.elapsedRealtime());
+        continuity.stop(reason);
+        BugReporter.log("capture_ended", "reason="+reason+" elapsed_ms="+elapsed);
+    }
+
+    private void stopLocked(String reason) {
         MediaProjection old = projection;
         projection = null;
+        recordProjectionEndLocked(reason);
         releaseDisplayLocked();
         clearFrameLocked();
         if (old != null) {

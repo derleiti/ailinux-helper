@@ -10,6 +10,8 @@ final class StateStore {
     private static final String PREFS = "workspace_state";
     // MediaProjection consent cannot be persisted/replayed across process death.
     private static volatile boolean screenObserveSession = false;
+    private static volatile boolean screenActivationPending = false;
+    private static final ShareIdPresentation shareId = new ShareIdPresentation();
     private final SharedPreferences prefs;
     private final SecureCredentialStore credentials;
     StateStore(Context context) {
@@ -29,16 +31,54 @@ final class StateStore {
     String mode() { return prefs.getString("mode", "read_only"); }
     void setPairCode(String code) {
         String next = code == null ? "" : code.trim().toUpperCase(Locale.ROOT);
-        credentials.put("pair_code", next);
-        if (!next.isEmpty()) credentials.remove("resume_token");
+        // A pending Join ID and its durable resume credential can coexist.
+        // Re-displaying/importing the same ID must not discard that credential.
+        if (next.equals(pairCode())) return;
+        credentials.replace("pair_code", next, next.isEmpty() ? null : "resume_token");
+        prefs.edit().remove("pair_deadline_ms").apply();
+        shareId.saved(android.os.SystemClock.elapsedRealtime());
     }
     String pairCode() { return credentials.get("pair_code"); }
     void clearPairCode() { credentials.remove("pair_code"); }
+    String visiblePairCode() {
+        String[] snapshot=credentials.pairingSnapshot();
+        return shareId.visible(SharePairingLifecycle.visibleCode(snapshot[0],snapshot[1]),
+                prefs.getLong("pair_deadline_ms",0), System.currentTimeMillis());
+    }
+    void recordPairDeadline(long ttlSeconds) {
+        long ttl=Math.max(0,Math.min(900L,ttlSeconds));
+        prefs.edit().putLong("pair_deadline_ms",System.currentTimeMillis()+ttl*1000L).apply();
+    }
+    void markPairGenerating() { shareId.generating(android.os.SystemClock.elapsedRealtime()); }
+    void markPairChecking() { if(!pairCode().isEmpty())shareId.checking(android.os.SystemClock.elapsedRealtime()); }
+    void markPairReady() { shareId.ready(); }
+    void markPairConsumed() { shareId.consumed();prefs.edit().remove("pair_deadline_ms").apply(); }
+    void markPairInvalid() { shareId.invalid(); }
+    void markPairUnconfirmed() { shareId.unconfirmed(); }
+    boolean pairGenerationPending() { return shareId.pending(); }
+    String pairProgressHint() { return shareId.progressHint(android.os.SystemClock.elapsedRealtime()); }
+    long pairRemainingSeconds() {
+        long deadline=prefs.getLong("pair_deadline_ms",0);
+        return ShareIdPresentation.remainingSeconds(deadline,System.currentTimeMillis());
+    }
+    String pairStatusLabel() {
+        String[] snapshot=credentials.pairingSnapshot();
+        return shareId.label(!snapshot[0].isEmpty(),!snapshot[1].isEmpty(),
+                prefs.getLong("pair_deadline_ms",0),System.currentTimeMillis());
+    }
+    boolean hasCredentials() {
+        String[] snapshot=credentials.pairingSnapshot();
+        return !snapshot[0].isEmpty() || !snapshot[1].isEmpty();
+    }
+    boolean hasStoredCredentials() {
+        return credentials.hasPairingMaterial()
+                || !prefs.getString("pair_code", "").isEmpty()
+                || !prefs.getString("resume_token", "").isEmpty();
+    }
     void setResumeToken(String token) { credentials.put("resume_token", token == null ? "" : token); }
     void setResumeCredential(String token) {
         String value = token == null ? "" : token;
-        credentials.put("resume_token", value);
-        credentials.remove("pair_code");
+        credentials.replace("resume_token", value, "pair_code");
     }
     String resumeToken() { return credentials.get("resume_token"); }
     void clearResumeToken() { credentials.remove("resume_token"); }
@@ -57,6 +97,8 @@ final class StateStore {
     boolean remoteCompute() { return prefs.getBoolean("remote_compute", false); }
     void setScreenObserve(boolean enabled) { screenObserveSession = enabled; }
     boolean screenObserve() { return screenObserveSession; }
+    void setScreenActivationPending(boolean pending) { screenActivationPending = pending; }
+    boolean screenActivationPending() { return screenActivationPending; }
     void setScreenObserveWanted(boolean enabled) { prefs.edit().putBoolean("screen_observe_wanted", enabled).apply(); }
     boolean screenObserveWanted() { return prefs.getBoolean("screen_observe_wanted", false); }
     void setClipboardRead(boolean enabled) { prefs.edit().putBoolean("clipboard_read", enabled).apply(); }
@@ -72,7 +114,7 @@ final class StateStore {
         prefs.edit().putString("visibility", value).apply();
     }
     String visibility() { return prefs.getString("visibility", "private"); }
-    void clearCredentials() { credentials.clear(); }
+    void clearCredentials() { credentials.clear();shareId.reset();prefs.edit().remove("pair_deadline_ms").apply(); }
 
     private void migrateLegacyCredentials() {
         String legacyPair = prefs.getString("pair_code", "");
@@ -82,11 +124,9 @@ final class StateStore {
         if (!pairPresent && !resumePresent) return;
         try {
             if (resumePresent) {
-                credentials.put("resume_token", legacyResume);
-                credentials.remove("pair_code");
+                credentials.replace("resume_token", legacyResume, "pair_code");
             } else {
-                credentials.put("pair_code", legacyPair.trim().toUpperCase(Locale.ROOT));
-                credentials.remove("resume_token");
+                credentials.replace("pair_code", legacyPair.trim().toUpperCase(Locale.ROOT), "resume_token");
             }
             // Delete plaintext only after the encrypted write has committed.
             if (!prefs.edit().remove("pair_code").remove("resume_token").commit()) {

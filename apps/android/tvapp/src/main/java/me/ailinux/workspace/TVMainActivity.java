@@ -30,14 +30,16 @@ public final class TVMainActivity extends Activity {
     private TextView status;
     private TextView pair;
     private Button controlButton;
-    private Button visionButton;
+    private Button visionButton,pairButton,reconnectButton,cancelPairButton;
+    private android.widget.ProgressBar pairSpinner;
+    private final android.os.Handler pairUiHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable pairTick=new Runnable(){@Override public void run(){refresh();pairUiHandler.postDelayed(this,1000L);}};
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             String value = intent.getStringExtra("state");
             if (value != null && status != null) status.setText(value);
-            String code = intent.getStringExtra("pair_code");
-            if (code != null && pair != null) pair.setText(code.isEmpty() ? "No Share ID yet" : code);
+            refresh();
         }
     };
 
@@ -81,9 +83,15 @@ public final class TVMainActivity extends Activity {
             ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
         } catch (Exception ignored) {}
         refresh();
+        pairUiHandler.removeCallbacks(pairTick);
+        pairUiHandler.postDelayed(pairTick,1000L);
+        String serviceStatus=WorkspaceService.currentStatus();
+        if (!serviceStatus.isEmpty()) status.setText(serviceStatus);
     }
 
     @Override protected void onPause() {
+        pairUiHandler.removeCallbacks(pairTick);
+        if(pair!=null)pair.setText("");
         try { unregisterReceiver(receiver); } catch (Exception ignored) {}
         super.onPause();
     }
@@ -117,9 +125,17 @@ public final class TVMainActivity extends Activity {
         visionButton.setOnClickListener(v -> enableVision());
         root.addView(visionButton);
 
-        Button pairButton = button("3 · Generate new Share ID");
+        pairButton = button("3 · Generate new Share ID");
         pairButton.setOnClickListener(v -> generatePair());
         root.addView(pairButton);
+        pairSpinner=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleSmall);
+        pairSpinner.setIndeterminate(true);
+        pairSpinner.setVisibility(View.GONE);
+        root.addView(pairSpinner);
+        cancelPairButton=button("Cancel registration");
+        cancelPairButton.setVisibility(View.GONE);
+        cancelPairButton.setOnClickListener(v->startExecutor(WorkspaceService.ACTION_CANCEL_PAIR));
+        root.addView(cancelPairButton);
 
         pair = label("No Share ID yet", 27, Color.WHITE);
         pair.setGravity(Gravity.CENTER);
@@ -128,9 +144,9 @@ public final class TVMainActivity extends Activity {
         pair.setBackgroundColor(0xff161b22);
         root.addView(pair);
 
-        Button reconnect = button("Start / reconnect executor");
-        reconnect.setOnClickListener(v -> startExecutor(WorkspaceService.ACTION_RECONNECT));
-        root.addView(reconnect);
+        reconnectButton = button("Start / reconnect executor");
+        reconnectButton.setOnClickListener(v -> startExecutor(WorkspaceService.ACTION_RECONNECT));
+        root.addView(reconnectButton);
 
         Button accessibility = button("Open Android accessibility settings");
         accessibility.setOnClickListener(v -> {
@@ -175,7 +191,7 @@ public final class TVMainActivity extends Activity {
         state.setComputerControl(true);
         if (DeviceControlService.isReady()) {
             status.setText("Remote device control is enabled.");
-            startExecutor(WorkspaceService.ACTION_RECONNECT);
+            if(WorkspaceService.isActive()) startExecutor(WorkspaceService.ACTION_REFRESH_SHARE);
             refresh();
             return;
         }
@@ -198,16 +214,25 @@ public final class TVMainActivity extends Activity {
 
     private void generatePair() {
         // Generating a Share ID does not grant remote-control or vision rights.
-        state.clearCredentials();
-        pair.setText("Requesting Share ID…");
+        if(state.pairGenerationPending()){status.setText("Share ID registration is already running");return;}
+        state.markPairGenerating();
+        refresh();
         startExecutor(WorkspaceService.ACTION_NEW_PAIR);
     }
 
     private void startExecutor(String action) {
+        if(WorkspaceService.ACTION_RECONNECT.equals(action)&&state.pairGenerationPending())return;
         Intent intent = new Intent(this, WorkspaceService.class).setAction(action);
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
-        else startService(intent);
-        status.setText("Executor requested…");
+        try{
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
+            else startService(intent);
+            status.setText("Executor requested…");
+        }catch(RuntimeException error){
+            if(WorkspaceService.ACTION_NEW_PAIR.equals(action))state.markPairUnconfirmed();
+            status.setText("Executor request failed · retry");
+            BugReporter.log("tv_executor_start_failed",error.getClass().getSimpleName());
+            refresh();
+        }
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -221,7 +246,6 @@ public final class TVMainActivity extends Activity {
             return;
         }
         state.setScreenObserveWanted(true);
-        state.setScreenObserve(true);
         Intent intent = new Intent(this, WorkspaceService.class)
                 .setAction(WorkspaceService.ACTION_ENABLE_SCREEN)
                 .putExtra(WorkspaceService.EXTRA_CAPTURE_RESULT, resultCode)
@@ -234,17 +258,23 @@ public final class TVMainActivity extends Activity {
 
     private void refresh() {
         if (state == null) return;
+        boolean pending=state.pairGenerationPending();
+        if(pairButton!=null)pairButton.setEnabled(!pending);
+        if(reconnectButton!=null)reconnectButton.setEnabled(!pending);
+        if(cancelPairButton!=null)cancelPairButton.setVisibility(pending?View.VISIBLE:View.GONE);
+        if(pairSpinner!=null)pairSpinner.setVisibility(pending?View.VISIBLE:View.GONE);
         if (pair != null) {
-            String code = state.pairCode();
-            pair.setText(code == null || code.isEmpty() ? "No Share ID yet" : code);
+            String code = state.visiblePairCode();
+            pair.setText(pending?state.pairStatusLabel()+"\n"+state.pairProgressHint():
+                    code == null || code.isEmpty() ? state.pairStatusLabel() : code+"\n"+state.pairStatusLabel());
         }
         if (controlButton != null) {
-            controlButton.setText(DeviceControlService.isReady()
+            controlButton.setText(state.computerControl()&&DeviceControlService.isReady()
                     ? "1 · Remote device control: READY"
                     : "1 · Enable remote device control");
         }
         if (visionButton != null) {
-            if (state.screenObserve()) visionButton.setText("2 · Display / Live Vision: ACTIVE");
+            if (state.screenObserve()) visionButton.setText("2 · " + WorkspaceService.captureLabel());
             else if (state.screenObserveWanted()) visionButton.setText("2 · Display / Live Vision: REAUTHORIZE");
             else visionButton.setText("2 · Enable display / Live Vision");
         }

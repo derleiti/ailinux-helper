@@ -1,0 +1,353 @@
+package me.ailinux.workspace;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.KeyguardManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.ServiceConnection;
+import android.content.pm.PackageManager;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import rikka.shizuku.Shizuku;
+
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
+
+/** Local, temporary opt-in for a separately authorized virtual HID peripheral. */
+final class QuestHidSession {
+    private final Context context;
+    private final StateStore state;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private volatile Session current;
+    private final QuestHidLifetime.Connection connection = new QuestHidLifetime.Connection(SystemClock::elapsedRealtime);
+    private volatile String detail = "Virtual HID disabled.";
+    private long generation;
+
+    QuestHidSession(Context context) {
+        this.context = context.getApplicationContext();
+        state = new StateStore(context);
+        Shizuku.addBinderDeadListener(() -> revoke("Shizuku disconnected."));
+    }
+
+    private boolean authorizedShell() {
+        try {
+            return Shizuku.pingBinder() && !Shizuku.isPreV11() && Shizuku.getVersion() >= 13
+                    && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+                    && Shizuku.getUid() == 2000;
+        } catch (RuntimeException e) { return false; }
+    }
+
+    private boolean eligible() {
+        if (!connection.ready() || !WorkspaceService.isActive() || !state.screenObserve()) return false;
+        PowerManager power = context.getSystemService(PowerManager.class);
+        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+        return QuestHidLifetime.eligible(connection.ready(), WorkspaceService.isActive(),
+                state.screenObserve() && WorkspaceService.isVisionActive(), authorizedShell(),
+                power != null && power.isInteractive(),
+                keyguard != null && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked());
+    }
+
+    synchronized void setTransportReady(boolean value) {
+        connection.setReady(value);
+        if (!value) revoke("AI connection stopped; virtual HID disabled.");
+    }
+
+    void noteTransportInbound() { connection.noteInbound(); }
+
+    void stopByUser() { revoke("Virtual HID stopped by user."); }
+
+    private boolean valid(Session s) {
+        return s != null && current == s && connection.matches(s.connectionEpoch)
+                && eligible();
+    }
+
+    boolean ready() {
+        Session s = current;
+        return s != null && s.active && valid(s) && s.binder != null && s.binder.isBinderAlive();
+    }
+
+    long capture() {
+        Session s = current;
+        return s != null && ready() && current == s ? s.generation : -1;
+    }
+
+    private synchronized Session allocate(long consentEpoch) {
+        if (current != null || !connection.matches(consentEpoch) || !eligible()) return null;
+        Session s = new Session(++generation, consentEpoch);
+        current = s;
+        detail = "Registering temporary virtual mouse and keyboard…";
+        return s;
+    }
+
+    synchronized void revoke(String reason) {
+        connection.invalidateConsent();
+        Session s = current;
+        if (s == null) return;
+        current = null;
+        s.active = false;
+        detail = reason;
+        main.post(s::cleanup);
+    }
+
+    private synchronized void revoke(Session expected, String reason) {
+        if (current == expected) revoke(reason);
+    }
+
+    JSONObject status() throws Exception {
+        Session s = current;
+        boolean active = ready();
+        return new JSONObject().put("hid_input_ready", active)
+                .put("session_active", active)
+                .put("transport_ready", connection.ready())
+                .put("requires_live_vision", true)
+                .put("local_opt_in_required", true)
+                .put("session_lifetime", "while_connected")
+                .put("session_remaining_ms", active ? JSONObject.NULL : 0)
+                .put("session_elapsed_ms", active && s != null
+                        ? Math.max(0, SystemClock.elapsedRealtime() - s.startedAt) : 0)
+                .put("pointer_mode", "relative")
+                .put("supported_actions", new JSONArray().put("move").put("click")
+                        .put("double_click").put("scroll").put("key"))
+                .put("max_relative_move", QuestHidCommand.MAX_MOVE)
+                .put("scroll_unit", "detents_positive_down");
+    }
+
+    void addControls(Activity activity, LinearLayout layout) {
+        TextView label = new TextView(activity);
+        label.setText(detail);
+        Button start = new Button(activity);
+        start.setText("Allow HID control while connected");
+        Button stop = new Button(activity);
+        stop.setText("STOP Virtual HID Control");
+        Runnable update = new Runnable() {
+            @Override public void run() {
+                if (!label.isAttachedToWindow()) return;
+                Session s = current;
+                label.setText(s == null ? detail + "\nRequires Shizuku authorization, Live Vision and a connected AI."
+                        : ready() ? "Virtual HID active while connected. Stop here or in the Helper notification."
+                        : detail);
+                start.setEnabled(s == null && eligible());
+                stop.setEnabled(s != null);
+                main.postDelayed(this, 1000);
+            }
+        };
+        label.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { main.post(update); }
+            @Override public void onViewDetachedFromWindow(View v) { main.removeCallbacks(update); }
+        });
+        start.setOnClickListener(v -> {
+            if (!eligible() || current != null) return;
+            final long consentEpoch = connection.snapshot();
+            new AlertDialog.Builder(activity)
+                    .setTitle("Allow the connected AI to use virtual input?")
+                    .setMessage("The currently paired AI can move a system mouse pointer, click, scroll and press keys while this connection remains active, without a fixed countdown. Live Vision must remain authorized. Locking the headset, losing the connection, revoking Shizuku or stopping HID ends this permission. Stop here or in the Helper notification. A new connection requires new local approval.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Allow while connected", (d, w) -> {
+                        Session s = allocate(consentEpoch);
+                        if (s != null) s.bind();
+                        else if (current == null) detail = "Connection or local permission changed; authorize again.";
+                    }).show();
+        });
+        stop.setOnClickListener(v -> stopByUser());
+        layout.addView(label);
+        layout.addView(start);
+        layout.addView(stop);
+    }
+
+    private final class Session implements ServiceConnection {
+        final long generation;
+        final String nonce = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        final long connectionEpoch;
+        final long startedAt = SystemClock.elapsedRealtime();
+        final Shizuku.UserServiceArgs args = new Shizuku.UserServiceArgs(
+                new ComponentName(context.getPackageName(), QuestHidInputService.class.getName()))
+                .daemon(false).tag("quest-hid-" + nonce).version(2)
+                .processNameSuffix("quest_hid_input");
+        volatile IQuestHidInput remote;
+        volatile IBinder binder;
+        volatile boolean active;
+        boolean heartbeatPending;
+        final Runnable timeout = () -> revoke(this, "HID registration timed out.");
+        final Runnable tick = new Runnable() {
+            @Override public void run() {
+                if (!valid(Session.this)) {
+                    revoke(Session.this, "HID grant, vision, connection or device state changed.");
+                    return;
+                }
+                if (active && !heartbeatPending) {
+                    heartbeatPending = true;
+                    worker.execute(() -> {
+                        boolean ok = false;
+                        try {
+                            ok = valid(Session.this) && devicesPresent(nonce)
+                                    && remote != null && remote.heartbeat();
+                        } catch (Exception ignored) { }
+                        final boolean healthy = ok;
+                        main.post(() -> {
+                            heartbeatPending = false;
+                            if (!healthy) revoke(Session.this, "HID devices or service unavailable.");
+                        });
+                    });
+                }
+                main.postDelayed(this, 1000);
+            }
+        };
+
+        Session(long generation, long connectionEpoch) {
+            this.generation = generation;
+            this.connectionEpoch = connectionEpoch;
+        }
+
+        void bind() {
+            main.postDelayed(timeout, 10_000);
+            main.post(tick);
+            try { Shizuku.bindUserService(args, this); }
+            catch (RuntimeException e) { revoke(this, "Unable to bind authorized HID service."); }
+        }
+
+        @Override public void onServiceConnected(ComponentName name, IBinder connected) {
+            if (!valid(this)) { cleanup(); return; }
+            binder = connected;
+            remote = IQuestHidInput.Stub.asInterface(connected);
+            try { connected.linkToDeath(() -> revoke(this, "HID service disconnected."), 0); }
+            catch (Exception e) { revoke(this, "HID binder unavailable."); return; }
+            worker.execute(() -> {
+                boolean registered = false;
+                try {
+                    if (valid(this)) {
+                        remote.start(nonce);
+                        long end = SystemClock.elapsedRealtime() + 4000;
+                        while (valid(this) && SystemClock.elapsedRealtime() < end) {
+                            if (!remote.heartbeat()) break;
+                            if (devicesPresent(nonce)) { registered = true; break; }
+                            SystemClock.sleep(200);
+                        }
+                    }
+                } catch (Exception ignored) { }
+                final boolean verified = registered;
+                main.post(() -> {
+                    if (!verified || !valid(this)) {
+                        revoke(this, "Virtual mouse/keyboard registration not verified.");
+                        return;
+                    }
+                    main.removeCallbacks(timeout);
+                    active = true;
+                    detail = "Virtual HID active; updating shared capabilities.";
+                });
+            });
+        }
+
+        @Override public void onServiceDisconnected(ComponentName name) {
+            revoke(this, "HID service disconnected.");
+        }
+
+        void cleanup() {
+            main.removeCallbacks(timeout);
+            main.removeCallbacks(tick);
+            // Shizuku calls destroy; the service watchdog covers unbind failure.
+            try { Shizuku.unbindUserService(args, this, true); } catch (RuntimeException ignored) { }
+            try { Shizuku.unbindUserService(args, this, false); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    private static boolean devicesPresent(String nonce) {
+        boolean mouse = false, keyboard = false;
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice device = InputDevice.getDevice(id);
+            if (device == null) continue;
+            if ((QuestHidInputService.MOUSE_PREFIX + nonce).equals(device.getName()))
+                mouse = device.supportsSource(InputDevice.SOURCE_MOUSE);
+            if ((QuestHidInputService.KEYBOARD_PREFIX + nonce).equals(device.getName()))
+                keyboard = device.supportsSource(InputDevice.SOURCE_KEYBOARD);
+        }
+        return mouse && keyboard;
+    }
+
+    private static boolean supplied(JSONObject args, String key) {
+        return args.has(key) && !args.isNull(key);
+    }
+
+    private static int integer(JSONObject args, String key) throws Exception {
+        if (!supplied(args, key)) return 0;
+        Object value = args.get(key);
+        if (!(value instanceof Number)) throw new IllegalArgumentException("Expected numeric " + key);
+        double n = ((Number) value).doubleValue();
+        if (!Double.isFinite(n) || n != Math.rint(n) || n < Integer.MIN_VALUE || n > Integer.MAX_VALUE)
+            throw new IllegalArgumentException("Expected integer " + key);
+        return (int)n;
+    }
+
+    private void requireDispatch(Session s, BooleanSupplier active) {
+        if (!valid(s) || !s.active || !active.getAsBoolean())
+            throw new IllegalStateException("Virtual HID grant changed");
+    }
+
+    JSONObject execute(JSONObject args, long grant, BooleanSupplier sessionActive) throws Exception {
+        Session s = current;
+        if (s == null || grant < 0 || s.generation != grant || !ready() || current != s
+                || !sessionActive.getAsBoolean())
+            throw new IllegalStateException("Virtual HID grant or connection changed");
+        for (String key : new String[]{"x","y","x1","y1","x2","y2","target_id"}) {
+            if (supplied(args,key) && !"".equals(args.optString(key)))
+                throw new IllegalArgumentException("Quest HID uses relative delta_x/delta_y and clicks at the current pointer; absolute coordinates unsupported");
+        }
+        String action = args.optString("action", "");
+        // Recheck immediately before entering the privileged, independently bounded service.
+        IQuestHidInput remote = s.remote;
+        if (remote == null || !valid(s) || !sessionActive.getAsBoolean())
+            throw new IllegalStateException("Virtual HID grant changed");
+        switch (action) {
+            case "move":
+                if (!supplied(args,"delta_x") && !supplied(args,"delta_y"))
+                    throw new IllegalArgumentException("Supply relative delta_x/delta_y");
+                int dx = integer(args,"delta_x"), dy = integer(args,"delta_y");
+                QuestHidCommand.validateMove(dx,dy);
+                if(dx==0&&dy==0)throw new IllegalArgumentException("HID move requires a nonzero delta");
+                requireDispatch(s, sessionActive);
+                remote.move(dx,dy);
+                break;
+            case "click": case "double_click":
+                int button = QuestHidCommand.button(args.optString("button","left"));
+                requireDispatch(s, sessionActive);
+                remote.click(button, "double_click".equals(action) ? 2 : 1);
+                break;
+            case "scroll":
+                if (integer(args,"delta_x") != 0)
+                    throw new IllegalArgumentException("Horizontal HID scrolling unsupported");
+                int steps = integer(args,"delta_y");
+                QuestHidCommand.validateScroll(steps);
+                requireDispatch(s, sessionActive);
+                remote.scroll(-steps);
+                break;
+            case "key":
+                JSONArray list = args.optJSONArray("keys");
+                if (list == null || list.length() < 1 || list.length() > 4)
+                    throw new IllegalArgumentException("Supply one key and optional modifiers");
+                String[] keys = new String[list.length()];
+                for (int i = 0; i < keys.length; i++) keys[i] = list.getString(i);
+                int[] chord = QuestHidCommand.chord(keys);
+                requireDispatch(s, sessionActive);
+                remote.key(chord[0], chord[1]);
+                break;
+            default:
+                throw new IllegalArgumentException("Unsupported Quest HID action: use move, click, double_click, scroll or key");
+        }
+        return new JSONObject().put("ok",true).put("input_submitted",true)
+                .put("backend","quest_shizuku_hid").put("action",action)
+                .put("foreground_verified",false).put("next_observation","vision_observe");
+    }
+}

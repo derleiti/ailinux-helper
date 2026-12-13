@@ -39,8 +39,10 @@ test('Quest download is exposed only when its own catalog entry is available', (
 test('screen-only Android grants cannot include accessibility scene data', () => {
   const protocol = fs.readFileSync(path.join(__dirname, '../../android/app/src/main/java/me/ailinux/workspace/ProtocolClient.java'), 'utf8');
   assert.match(protocol, /withGrantedScene\(JSONObject frame\)throws Exception\{if\(state\.computerControl\(\)&&DeviceControlService\.isReady\(\)\)frame\.put\("scene",DeviceControlService\.scene\(\)\);return frame;\}/);
-  for (const expression of ['screenCapture.screenshot()', 'screenCapture.visionStart(args)', 'screenCapture.visionStatus()', 'screenCapture.observe(args)']) {
+  for (const expression of ['screenCapture.screenshot()', 'screenCapture.visionStatus()', 'screenCapture.observe(args)']) {
     assert.ok(protocol.includes('return withGrantedScene('+expression+');'), expression);
     assert.ok(!protocol.includes(expression+'.put("scene"'), expression);
   }
+  assert.match(protocol, /JSONObject startedVision=screenCapture\.visionStart\(args\);refreshShare\(\);return withGrantedScene\(startedVision\)/);
+  assert.doesNotMatch(protocol, /screenCapture\.visionStart\(args\)\.put\("scene"/);
 });
