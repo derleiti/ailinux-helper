@@ -71,13 +71,14 @@ public class MainActivity extends Activity {
     private void onScreenObserveToggle(boolean checked){
         if(!checked){
             state.setScreenObserveWanted(false);
+            state.setScreenActivationPending(false);
             state.setScreenObserve(false);
             if(WorkspaceService.isActive())sendServiceAction(new Intent(this,WorkspaceService.class).setAction(WorkspaceService.ACTION_DISABLE_SCREEN));
             status.setText("Display / vision observation revoked.");
             refresh();
             return;
         }
-        if(state.screenObserve()||screenPermissionPending){refresh();return;}
+        if(state.screenObserve()||screenPermissionPending||state.screenActivationPending()){refresh();return;}
         MediaProjectionManager manager=(MediaProjectionManager)getSystemService(MEDIA_PROJECTION_SERVICE);
         if(manager==null){refresh();status.setText("Android MediaProjection service is unavailable.");return;}
         state.setScreenObserveWanted(true);
@@ -105,7 +106,7 @@ public class MainActivity extends Activity {
         lastTransportState=message;status.setText(message);
     }
     @SuppressLint("WrongConstant")
-    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){super.onActivityResult(requestCode,resultCode,data);if(requestCode==SCREEN_CAPTURE){screenPermissionPending=false;if(resultCode==RESULT_OK&&data!=null){state.setScreenObserveWanted(true);Intent i=new Intent(this,WorkspaceService.class).setAction(WorkspaceService.ACTION_ENABLE_SCREEN).putExtra(WorkspaceService.EXTRA_CAPTURE_RESULT,resultCode).putExtra(WorkspaceService.EXTRA_CAPTURE_DATA,data);if(Build.VERSION.SDK_INT>=26)startForegroundService(i);else startService(i);status.setText("Starting user-approved display observation…");}else{if(!state.screenObserve())state.setScreenObserveWanted(false);refresh();status.setText("Display sharing was not granted.");}return;}if(requestCode==PICK_TREE&&resultCode==RESULT_OK&&data!=null&&data.getData()!=null){Uri uri=data.getData();int flags=data.getFlags()&(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);try{getContentResolver().takePersistableUriPermission(uri,flags);}catch(SecurityException e){status.setText("Persistent folder permission failed: "+e.getMessage());return;}state.setTree(uri);refresh();rebindShare("Workspace selection saved");}}
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){super.onActivityResult(requestCode,resultCode,data);if(requestCode==SCREEN_CAPTURE){screenPermissionPending=false;if(resultCode==RESULT_OK&&data!=null){state.setScreenObserveWanted(true);state.setScreenActivationPending(true);Intent i=new Intent(this,WorkspaceService.class).setAction(WorkspaceService.ACTION_ENABLE_SCREEN).putExtra(WorkspaceService.EXTRA_CAPTURE_RESULT,resultCode).putExtra(WorkspaceService.EXTRA_CAPTURE_DATA,data);try{sendServiceAction(i);status.setText("Starting user-approved display observation…");}catch(RuntimeException e){state.setScreenActivationPending(false);BugReporter.log("screen_service_start_failed",e.getClass().getSimpleName());status.setText("Display service could not start · retry sharing");}refresh();}else{if(!state.screenObserve())state.setScreenObserveWanted(false);refresh();status.setText("Display sharing was not granted.");}return;}if(requestCode==PICK_TREE&&resultCode==RESULT_OK&&data!=null&&data.getData()!=null){Uri uri=data.getData();int flags=data.getFlags()&(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);try{getContentResolver().takePersistableUriPermission(uri,flags);}catch(SecurityException e){status.setText("Persistent folder permission failed: "+e.getMessage());return;}state.setTree(uri);refresh();rebindShare("Workspace selection saved");}}
     private void handleIntent(Intent intent){if(intent==null)return;if(intent.getBooleanExtra(EXTRA_REAUTHORIZE_SCREEN,false)){intent.removeExtra(EXTRA_REAUTHORIZE_SCREEN);new Handler(Looper.getMainLooper()).post(()->onScreenObserveToggle(true));}if(intent.getData()==null)return;Uri u=intent.getData();String handoff="";if("ailinux-workspace".equals(u.getScheme())||"ailinux-helper".equals(u.getScheme())){String host=u.getHost()==null?"":u.getHost();String code=u.getQueryParameter("pair_code");if(code==null)code=u.getQueryParameter("code");if("handoff".equals(host))handoff=code==null?"":code;else if("pair".equals(host)&&code!=null)importPairCode(code);}else if("api.ailinux.me".equals(u.getHost())){String p=u.getQueryParameter("pair_code");if(p!=null)importPairCode(p);}refresh();if(handoff!=null&&!handoff.isEmpty())startExecutor(handoff);}
     private void importPairCode(String code){
         if(state.hasCredentials()&&!code.trim().equalsIgnoreCase(state.pairCode())){
@@ -140,8 +141,9 @@ public class MainActivity extends Activity {
         sendServiceAction(i);
         lastTransportState="Connecting existing share…";status.setText(lastTransportState);
     }
-    private void refresh(){Uri tree=state.tree();folder.setText(tree==null?"No folder shared":"Workspace: "+tree);String savedPair=state.visiblePairCode();showPairCode(savedPair,true);updatingUi=true;write.setChecked("write".equals(state.mode()));if(screenObserve!=null)screenObserve.setChecked(state.screenObserve()||screenPermissionPending);
+    private void refresh(){Uri tree=state.tree();folder.setText(tree==null?"No folder shared":"Workspace: "+tree);String savedPair=state.visiblePairCode();showPairCode(savedPair,true);updatingUi=true;write.setChecked("write".equals(state.mode()));if(screenObserve!=null)screenObserve.setChecked(state.screenObserve()||screenPermissionPending||state.screenActivationPending());
         if(visionStatus!=null)visionStatus.setText(state.screenObserve()?"Vision authorized and active"
+                :state.screenActivationPending()?"Starting user-approved display observation"
                 :screenPermissionPending?"Waiting for Android display permission"
                 :state.screenObserveWanted()?"Vision needs system reauthorization · select the checkbox to restore"
                 :"Vision is off");if(clipboardRead!=null)clipboardRead.setChecked(state.clipboardRead());if(clipboardWrite!=null)clipboardWrite.setChecked(state.clipboardWrite());if(computerControl!=null)computerControl.setChecked(state.computerControl());if(questAppLaunch!=null)questAppLaunch.setChecked(QuestAppRuntime.isGranted(this));if(resourceAdvertise!=null)resourceAdvertise.setChecked(state.resourceAdvertise());if(remoteCompute!=null)remoteCompute.setChecked(state.remoteCompute());if(terminal!=null){terminal.setChecked(state.shellReleased());refreshTerminalHint();}updatingUi=false;if(status.getText().length()==0)status.setText(tree==null?"Generate a Share ID. No folder or device capability is shared until you enable it.":(batteryExempt()?"Ready. Persistent background connection allowed.":"Ready. For reliable screen-off operation, allow the persistent background connection below."));}

@@ -10,6 +10,7 @@ final class StateStore {
     private static final String PREFS = "workspace_state";
     // MediaProjection consent cannot be persisted/replayed across process death.
     private static volatile boolean screenObserveSession = false;
+    private static volatile boolean screenActivationPending = false;
     private final SharedPreferences prefs;
     private final SecureCredentialStore credentials;
     StateStore(Context context) {
@@ -44,6 +45,9 @@ final class StateStore {
         String[] snapshot=credentials.pairingSnapshot();
         return !snapshot[0].isEmpty() || !snapshot[1].isEmpty();
     }
+    boolean hasStoredCredentials() {
+        return credentials.hasPairingMaterial() || prefs.contains("pair_code") || prefs.contains("resume_token");
+    }
     void setResumeToken(String token) { credentials.put("resume_token", token == null ? "" : token); }
     void setResumeCredential(String token) {
         String value = token == null ? "" : token;
@@ -66,6 +70,8 @@ final class StateStore {
     boolean remoteCompute() { return prefs.getBoolean("remote_compute", false); }
     void setScreenObserve(boolean enabled) { screenObserveSession = enabled; }
     boolean screenObserve() { return screenObserveSession; }
+    void setScreenActivationPending(boolean pending) { screenActivationPending = pending; }
+    boolean screenActivationPending() { return screenActivationPending; }
     void setScreenObserveWanted(boolean enabled) { prefs.edit().putBoolean("screen_observe_wanted", enabled).apply(); }
     boolean screenObserveWanted() { return prefs.getBoolean("screen_observe_wanted", false); }
     void setClipboardRead(boolean enabled) { prefs.edit().putBoolean("clipboard_read", enabled).apply(); }

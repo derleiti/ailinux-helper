@@ -34,6 +34,7 @@ final class ProtocolClient extends WebSocketListener {
     private Uri workspaceTree;
     private String selectedWorkspaceMode = "read_only";
     private final SharePairingLifecycle pairing = new SharePairingLifecycle();
+    private final RetryGeneration retryGeneration = new RetryGeneration();
     private volatile long shareRevision;
     private boolean shareAcknowledged;
     private long shareSentAtMs;
@@ -225,9 +226,9 @@ final class ProtocolClient extends WebSocketListener {
                     synchronized(ProtocolClient.this){
                         if(!currentAttempt(attempt))return;
                         if(x.code()==403){
+                            state.clearResumeToken();
                             if(!pair.isEmpty()){
                                 // Retry the same pending ID, never mint a replacement.
-                                state.clearResumeToken();
                                 requestSocketTicket(attempt,pair);
                             }else rejectCredential("Saved lease expired · tap Generate new Share ID");
                             return;
@@ -312,7 +313,16 @@ final class ProtocolClient extends WebSocketListener {
     @Override public synchronized void onOpen(WebSocket socket,Response response){if(socket!=ws){socket.cancel();return;}connecting.set(false);cancelReconnect();reconnectAttempt=0;protocolConnected=false;lastInboundAtMs=android.os.SystemClock.elapsedRealtime();startHandshakeWatchdog(socket);listener.onState("Transport connected · waiting for protocol handshake");}
     @Override public synchronized void onMessage(WebSocket socket,String text){
         if(socket!=ws||stopped.get())return;
-        lastInboundAtMs=android.os.SystemClock.elapsedRealtime();
+        long now=android.os.SystemClock.elapsedRealtime();
+        // A message after the HID silence limit is not a new local consent.
+        // Fence the previous grant and request a fresh acknowledged share.
+        if(resumedSocket&&protocolConnected&&state.screenObserve()&&screenCapture!=null
+                &&screenCapture.isVisionActive()&&lastInboundAtMs>0L
+                &&!QuestHidLifetime.fresh(now,lastInboundAtMs,QuestHidLifetime.SERVER_SILENCE_MS)){
+            QuestShizukuSupport.setHidTransportReady(false);
+            shareDirty=true;
+        }
+        lastInboundAtMs=now;
         QuestShizukuSupport.noteTransportInbound();
         try{
             JSONObject msg=new JSONObject(text);
@@ -451,7 +461,7 @@ final class ProtocolClient extends WebSocketListener {
         scheduleReconnect(response==null?"Connection lost ("+(t==null?"unknown":t.getClass().getSimpleName())+")"
                 :"WebSocket connection rejected (HTTP "+response.code()+")");
     }
-    private synchronized void cancelReconnect(){ScheduledFuture<?> f=reconnectFuture;if(f!=null)f.cancel(false);reconnectFuture=null;}
+    private synchronized void cancelReconnect(){retryGeneration.invalidate();ScheduledFuture<?> f=reconnectFuture;if(f!=null)f.cancel(false);reconnectFuture=null;}
     private synchronized void cancelHandshakeWatchdog(){ScheduledFuture<?> f=handshakeFuture;if(f!=null)f.cancel(false);handshakeFuture=null;}
     private synchronized void cancelHealthWatchdog(){ScheduledFuture<?> f=healthFuture;if(f!=null)f.cancel(false);healthFuture=null;}
     private synchronized void startHandshakeWatchdog(WebSocket socket){
@@ -504,8 +514,10 @@ final class ProtocolClient extends WebSocketListener {
         pairing.invalidateAttempt();
         listener.onState(message+" · reconnecting");
         long delay=Math.min(30,1L<<Math.min(5,reconnectAttempt++));
+        final long scheduled=retryGeneration.replace();
         reconnectFuture=timer.schedule(()->{
             synchronized(ProtocolClient.this){
+                if(stopped.get()||!retryGeneration.isCurrent(scheduled))return;
                 reconnectFuture=null;
                 connect();
             }

@@ -84,6 +84,14 @@ final class SecureCredentialStore {
         }
     }
 
+    /** Presence is independent of the ability to decrypt; never returns secret material. */
+    boolean hasPairingMaterial() {
+        synchronized (LOCK) {
+            return prefs.contains("pair_code.iv") || prefs.contains("pair_code.ct")
+                    || prefs.contains("resume_token.iv") || prefs.contains("resume_token.ct");
+        }
+    }
+
     String[] pairingSnapshot() {
         synchronized (LOCK) {
             return new String[]{get("pair_code"), get("resume_token")};

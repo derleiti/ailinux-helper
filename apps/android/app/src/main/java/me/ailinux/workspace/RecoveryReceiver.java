@@ -11,8 +11,10 @@ public final class RecoveryReceiver extends BroadcastReceiver {
         StateStore state=new StateStore(context);
         if(!state.executorWanted())return;
         if(!state.hasCredentials()&&!WorkspaceService.isActive()){
-            // No implicit ticket after process death or device reboot.
-            state.setExecutorWanted(false);
+            // A temporarily unreadable Keystore is not an absent lease.
+            // Retry only the existing credential, never create a new ticket.
+            if(state.hasStoredCredentials())WorkspaceService.scheduleRecoveryAlarm(context,10*60*1000L);
+            else state.setExecutorWanted(false);
             return;
         }
         if(WorkspaceService.isActive()){

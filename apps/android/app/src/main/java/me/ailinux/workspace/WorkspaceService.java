@@ -37,6 +37,11 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
             if(client!=null)client.refreshShare();
             updateForeground("Display permission needs renewal",false);
             onState("Display observation stopped by Android · restore vision when ready");
+            if(!state.executorWanted()&&!state.screenActivationPending()&&!screenCapture.isReady()){
+                releaseWakeLock();
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf();
+            }
         }));
         activeCapture=screenCapture;
         client=new ProtocolClient(this,this,screenCapture);
@@ -58,6 +63,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
             if(client!=null)client.stop(true);
             if(screenCapture!=null)screenCapture.stop();
             state.setScreenObserveWanted(false);
+            state.setScreenActivationPending(false);
             state.setScreenObserve(false);
             releaseWakeLock();
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -77,7 +83,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
             state.setExecutorWanted(true);
         }else if(reconnect&&!state.hasCredentials()&&!client.isCreatingId()){
             // Local capture alone is not consent to create a share.
-            state.setExecutorWanted(false);
+            if(!state.hasStoredCredentials())state.setExecutorWanted(false);
         }
         if(state.executorWanted())scheduleRecoveryAlarm(this,RECOVERY_INTERVAL_MS);
         else cancelRecoveryAlarm(this);
@@ -97,10 +103,16 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
                     screenCapture.start(result,data);
                 }
                 state.setScreenObserve(screenCapture.isReady());
-                client.refreshShare();
-                onState(state.executorWanted()?"Display observation shared with existing lease"
-                        :"Display ready locally · generate a Share ID when you are ready");
+                state.setScreenActivationPending(false);
+                if(state.executorWanted()){
+                    onState("Display ready locally · updating existing share");
+                    client.startOrRefresh();
+                }else{
+                    client.refreshShare();
+                    onState("Display ready locally · generate a Share ID when you are ready");
+                }
             }catch(Exception e){
+                state.setScreenActivationPending(false);
                 state.setScreenObserve(false);
                 screenCapture.stop();
                 updateForeground("Display permission needs renewal",false);
@@ -111,6 +123,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         }
 
         if(ACTION_DISABLE_SCREEN.equals(action)){
+            state.setScreenActivationPending(false);
             state.setScreenObserve(false);
             screenCapture.stop();
             updateForeground("Workspace executor active",false);
@@ -159,7 +172,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         if(connectivityManager!=null&&networkCallback!=null){try{connectivityManager.unregisterNetworkCallback(networkCallback);}catch(Exception ignored){}}
         if(client!=null)client.stop(false);
         if(screenCapture!=null)screenCapture.shutdown();
-        if(state!=null)state.setScreenObserve(false);
+        if(state!=null){state.setScreenActivationPending(false);state.setScreenObserve(false);}
         releaseWakeLock();
         super.onDestroy();
     }
