@@ -27,20 +27,20 @@ import java.util.concurrent.TimeoutException;
 /** Standard Android launcher intents, not a system-wide XR input injector. */
 final class QuestAppRuntime {
     private static final String VR_CATEGORY = "com.oculus.intent.category.VR";
-    private static volatile boolean granted = false;
+    private static final QuestLaunchGrant grant = new QuestLaunchGrant();
     private static volatile WeakReference<Activity> foreground = new WeakReference<>(null);
 
     private QuestAppRuntime() { }
 
     static boolean isGranted(Context context) {
-        return QuestControlPolicy.appGrant(HelperEdition.isQuest(context.getPackageName()), granted);
+        return QuestControlPolicy.appGrant(HelperEdition.isQuest(context.getPackageName()), grant.isGranted());
     }
 
     static void setGranted(Context context, boolean value) {
-        granted = QuestControlPolicy.appGrant(HelperEdition.isQuest(context.getPackageName()), value);
+        grant.set(QuestControlPolicy.appGrant(HelperEdition.isQuest(context.getPackageName()), value));
     }
 
-    static void revoke() { granted = false; }
+    static void revoke() { grant.revoke(); }
 
     static void resumed(Activity activity) {
         if (HelperEdition.isQuest(activity.getPackageName())) foreground = new WeakReference<>(activity);
@@ -69,7 +69,8 @@ final class QuestAppRuntime {
     }
 
     static JSONObject execute(Context context, JSONObject args) throws Exception {
-        if (!isGranted(context)) throw new IllegalStateException("Quest app launch is not shared");
+        if (!HelperEdition.isQuest(context.getPackageName())) throw new IllegalStateException("Quest adapter unavailable");
+        final long acceptedGrant = grant.snapshot();
         String action = args.optString("action", "list").trim().toLowerCase(Locale.ROOT);
         if (!QuestControlPolicy.allowsQuestAction(action))
             throw new IllegalArgumentException("Quest supports list, launch and focus only; no force-stop or input injection");
@@ -85,7 +86,7 @@ final class QuestAppRuntime {
                 out.put(new JSONObject().put("app", a.label).put("package", a.packageName));
                 if (out.length() >= 200) break;
             }
-            if (!isGranted(context)) throw new IllegalStateException("Quest app grant revoked");
+            if (!grant.matches(acceptedGrant)) throw new IllegalStateException("Quest app grant changed");
             return new JSONObject().put("ok", true).put("apps", out).put("count", out.length())
                     .put("scope", "visible_launchers").put("launch_requires_focused_helper", true);
         }
@@ -94,14 +95,17 @@ final class QuestAppRuntime {
         if (app == null) throw new IllegalArgumentException("Use an exact visible package from app_ops list");
         FutureTask<JSONObject> launch = new FutureTask<>(() -> {
             Activity activity = foreground.get();
-            if (!QuestControlPolicy.canLaunch(isGranted(context),
+            if (!QuestControlPolicy.canLaunch(grant.matches(acceptedGrant),
                     activity != null && !activity.isFinishing() && !activity.isDestroyed(),
                     activity != null && activity.hasWindowFocus()))
                 throw new IllegalStateException("Focus the Quest Helper panel and enable app launch first");
             Intent intent = new Intent(Intent.ACTION_MAIN).addCategory(app.category)
                     .setClassName(app.packageName, app.activityName)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-            activity.startActivity(intent);
+            synchronized (grant) {
+                if (!grant.matches(acceptedGrant)) throw new IllegalStateException("Quest app grant changed");
+                activity.startActivity(intent);
+            }
             // Horizon OS may still decline a launch. Returning from startActivity
             // is not evidence that the target is foreground.
             return new JSONObject().put("ok", true).put("action", action)
