@@ -185,9 +185,19 @@ jobs:
             actual_cert=$("$apksigner" verify --print-certs "$file" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
             test "$actual_cert" = "$expected_cert"
           done
-          out="AILinux-Helper-${GITHUB_REF_NAME#v}-android.apk"
-          tv_out="AILinux-Helper-${GITHUB_REF_NAME#v}-android-tv.apk"
-          quest_out="AILinux-Helper-${GITHUB_REF_NAME#v}-android-quest.apk"
+          aapt="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/34.0.0/aapt"
+          base_version="${GITHUB_REF_NAME#v}"
+          apk_version() { "$aapt" dump badging "$1" | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p"; }
+          phone_version=$(apk_version "$apk")
+          tv_version=$(apk_version "$tv_apk")
+          quest_version=$(apk_version "$quest_apk")
+          test "$phone_version" = "$base_version"
+          for preview in "$tv_version" "$quest_version"; do
+            [[ "$preview" == "$base_version" || "$preview" =~ ^${base_version//./\.}-rc\.[0-9]+$ ]]
+          done
+          out="AILinux-Helper-${phone_version}-android.apk"
+          tv_out="AILinux-Helper-${tv_version}-android-tv.apk"
+          quest_out="AILinux-Helper-${quest_version}-android-quest.apk"
           cp "$apk" "$out"
           cp "$tv_apk" "$tv_out"
           cp "$quest_apk" "$quest_out"
@@ -231,8 +241,8 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           escaped_version="${version//./\\.}"
           grep -Eq "^AILinux-Helper-${escaped_version}-android\.apk$" <<<"$assets"
-          grep -Eq "^AILinux-Helper-${escaped_version}-android-tv\.apk$" <<<"$assets"
-          grep -Eq "^AILinux-Helper-${escaped_version}-android-quest\.apk$" <<<"$assets"
+          grep -Eq "^AILinux-Helper-${escaped_version}(-rc\.[0-9]+)?-android-tv\.apk$" <<<"$assets"
+          grep -Eq "^AILinux-Helper-${escaped_version}(-rc\.[0-9]+)?-android-quest\.apk$" <<<"$assets"
           grep -Eq '^SHA256SUMS-android\.txt$' <<<"$assets"
       - name: Keep release pending complete platform verification
         run: echo "Desktop and available signed Android builds verified. The trusted release host must verify and attach the complete 17-artifact matrix before marking Latest."

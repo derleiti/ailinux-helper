@@ -46,6 +46,24 @@ class ReleaseManifestTest(unittest.TestCase):
             self.assertEqual(spec['size'], len(data))
             self.assertEqual(spec['sha256'], hashlib.sha256(data).hexdigest())
 
+    def test_mixed_release_keeps_quest_and_tv_rc_versions(self):
+        preview = self.version + "-rc.1"
+        for platform in ("android-quest", "android-tv"):
+            template = module.ARTIFACTS[platform][0]
+            (self.artifacts / template.format(v=self.version)).rename(
+                self.artifacts / template.format(v=preview))
+        result = subprocess.run([sys.executable, str(SCRIPT), '--version', self.version,
+            '--android-preview-version', preview, '--release-dir', str(self.artifacts),
+            '--repo-root', str(self.root), '--output', str(self.output)],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads(self.output.read_text())
+        self.assertEqual(manifest['helper_version'], self.version)
+        for platform in ('android-quest', 'android-tv'):
+            self.assertEqual(manifest['artifacts'][platform]['version'], preview)
+            self.assertIn(preview, manifest['artifacts'][platform]['filename'])
+        self.assertEqual(manifest['artifacts']['android']['version'], self.version)
+
     def test_missing_quest_cannot_replace_manifest(self):
         self.output.write_text('prior')
         (self.artifacts / module.ARTIFACTS['android-quest'][0].format(v=self.version)).unlink()

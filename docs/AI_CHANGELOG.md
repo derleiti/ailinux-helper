@@ -1,3 +1,11 @@
+## 2026-12-13 — AILinux Helper 2.91.1 release candidate matrix
+
+- Phone and desktop: 2.91.1. Quest/TV: 2.91.1-rc.1, Android versionCode 58.
+- Share ID registration spinner, verified copy/QR and elapsed-time display; cancellation retains projection.
+- Live Vision continuity, lease refresh diagnostics, local QR encoding and explicit projection/HID revocation.
+- Quest/TV hardware validation, Pixel installation and Play Protect verification remain pending. A signed APK is not a hardware acceptance result.
+- Keep the previous catalog until the full artifact matrix and signing/version checks pass.
+
 ## 2026-09-15 — AILinux Helper 2.90.30 security + WebMCP release
 
 - Version: 2.90.30, Android versionCode 36.
