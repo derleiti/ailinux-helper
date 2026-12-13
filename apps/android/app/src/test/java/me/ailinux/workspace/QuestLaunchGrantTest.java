@@ -29,4 +29,16 @@ public class QuestLaunchGrantTest {
         grant.set(true);
         assertFalse(grant.matches(old));
     }
+    @Test public void requestReceivedBeforeConsentStaysDenied() {
+        QuestLaunchGrant grant = new QuestLaunchGrant();
+        long queued = grant.snapshotIfGranted();
+        assertEquals(-1L, queued);
+        grant.set(true);
+        assertFalse(grant.matches(queued));
+        long accepted = grant.snapshotIfGranted();
+        assertTrue(grant.matches(accepted));
+        grant.revoke();
+        grant.set(true);
+        assertFalse(grant.matches(accepted));
+    }
 }

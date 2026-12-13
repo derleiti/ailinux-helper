@@ -20,7 +20,7 @@ final class QuestControlPolicy {
         return "list".equals(action) || "launch".equals(action) || "focus".equals(action);
     }
 
-    static boolean canLaunch(boolean grant, boolean foreground, boolean focused) {
-        return grant && foreground && focused;
+    static boolean canLaunch(boolean grant, boolean foreground, boolean focused, boolean interactive) {
+        return grant && foreground && focused && interactive;
     }
 }

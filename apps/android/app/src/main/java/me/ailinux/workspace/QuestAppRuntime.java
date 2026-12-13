@@ -9,6 +9,7 @@ import android.content.pm.ResolveInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -42,12 +43,21 @@ final class QuestAppRuntime {
 
     static void revoke() { grant.revoke(); }
 
+    static long captureGrant(Context context) {
+        return HelperEdition.isQuest(context.getPackageName()) ? grant.snapshotIfGranted() : -1L;
+    }
+
     static void resumed(Activity activity) {
         if (HelperEdition.isQuest(activity.getPackageName())) foreground = new WeakReference<>(activity);
     }
 
     static void paused(Activity activity) {
         if (foreground.get() == activity) foreground = new WeakReference<>(null);
+    }
+
+    private static boolean isInteractive(Context context) {
+        PowerManager power = context.getSystemService(PowerManager.class);
+        return power != null && power.isInteractive();
     }
 
     static JSONObject runtimeInfo(Context context, boolean inputReady, boolean remoteCompute) throws Exception {
@@ -63,14 +73,16 @@ final class QuestAppRuntime {
                 .put("app_launch_granted", isGranted(context))
                 .put("app_launch_requires_focused_helper", true)
                 .put("helper_resumed", foreground.get() != null)
+                .put("screen_interactive", isInteractive(context))
                 .put("app_launch_backend", "android_launcher_intent")
                 .put("compute_runtime", remoteCompute ? "triforce_docker" : "not_shared")
                 .put("local_compute", false);
     }
 
-    static JSONObject execute(Context context, JSONObject args) throws Exception {
+    static JSONObject execute(Context context, JSONObject args, long acceptedGrant, java.util.function.BooleanSupplier sessionActive) throws Exception {
         if (!HelperEdition.isQuest(context.getPackageName())) throw new IllegalStateException("Quest adapter unavailable");
-        final long acceptedGrant = grant.snapshot();
+        if (!sessionActive.getAsBoolean() || !grant.matches(acceptedGrant))
+            throw new IllegalStateException("Quest app launch is not shared or grant changed");
         String action = args.optString("action", "list").trim().toLowerCase(Locale.ROOT);
         if (!QuestControlPolicy.allowsQuestAction(action))
             throw new IllegalArgumentException("Quest supports list, launch and focus only; no force-stop or input injection");
@@ -86,7 +98,7 @@ final class QuestAppRuntime {
                 out.put(new JSONObject().put("app", a.label).put("package", a.packageName));
                 if (out.length() >= 200) break;
             }
-            if (!grant.matches(acceptedGrant)) throw new IllegalStateException("Quest app grant changed");
+            if (!sessionActive.getAsBoolean() || !grant.matches(acceptedGrant)) throw new IllegalStateException("Quest app grant or session changed");
             return new JSONObject().put("ok", true).put("apps", out).put("count", out.length())
                     .put("scope", "visible_launchers").put("launch_requires_focused_helper", true);
         }
@@ -97,13 +109,15 @@ final class QuestAppRuntime {
             Activity activity = foreground.get();
             if (!QuestControlPolicy.canLaunch(grant.matches(acceptedGrant),
                     activity != null && !activity.isFinishing() && !activity.isDestroyed(),
-                    activity != null && activity.hasWindowFocus()))
-                throw new IllegalStateException("Focus the Quest Helper panel and enable app launch first");
+                    activity != null && activity.hasWindowFocus(), isInteractive(context)))
+                throw new IllegalStateException("Wake the headset, focus the Quest Helper panel and enable app launch first");
             Intent intent = new Intent(Intent.ACTION_MAIN).addCategory(app.category)
                     .setClassName(app.packageName, app.activityName)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             synchronized (grant) {
-                if (!grant.matches(acceptedGrant)) throw new IllegalStateException("Quest app grant changed");
+                if (!sessionActive.getAsBoolean() || !grant.matches(acceptedGrant)) throw new IllegalStateException("Quest app grant or session changed");
+                if (!isInteractive(context) || !activity.hasWindowFocus())
+                    throw new IllegalStateException("Quest Helper is no longer interactive and focused");
                 activity.startActivity(intent);
             }
             // Horizon OS may still decline a launch. Returning from startActivity

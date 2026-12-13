@@ -22,9 +22,10 @@ public class QuestControlPolicyTest {
             assertFalse(QuestControlPolicy.allowsQuestAction(action));
     }
     @Test public void launchRequiresGrantAndFocusedLiveActivity() {
-        assertTrue(QuestControlPolicy.canLaunch(true, true, true));
-        assertFalse(QuestControlPolicy.canLaunch(false, true, true));
-        assertFalse(QuestControlPolicy.canLaunch(true, false, true));
-        assertFalse(QuestControlPolicy.canLaunch(true, true, false));
+        assertTrue(QuestControlPolicy.canLaunch(true, true, true, true));
+        assertFalse(QuestControlPolicy.canLaunch(false, true, true, true));
+        assertFalse(QuestControlPolicy.canLaunch(true, false, true, true));
+        assertFalse(QuestControlPolicy.canLaunch(true, true, false, true));
+        assertFalse(QuestControlPolicy.canLaunch(true, true, true, false));
     }
 }

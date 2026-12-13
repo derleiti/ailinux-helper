@@ -67,10 +67,12 @@ advertise computer_input or computer_observe or enable display control.
 
 With the separate grant, app_ops list returns visible launcher packages,
 including VR launcher intents where available. Launch/focus accepts an exact
-package from that list and requires the Helper Activity to be resumed and
-focused. A submitted intent does not prove that the target reached foreground;
+package from that list and requires an awake, interactive headset and a
+resumed, focused Helper Activity. A submitted intent does not prove that the target reached foreground;
 verify on the headset. Force-stop, arbitrary URLs and automatic updates are
-not part of this restricted adapter. Revocation is checked again on dispatch.
+not part of this restricted adapter. Consent generation is captured before
+queuing each request and checked again at dispatch; stale sessions and old
+requests cannot reuse a renewed grant.
 No shell, hidden API, secure-setting modification or global XR input injection
 is used. The existing server device-control grant covers app_ops only when
 that capability is advertised; display control remains separate.

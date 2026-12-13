@@ -24,6 +24,8 @@ final class QuestLaunchGrant {
         return generation;
     }
 
+    synchronized long snapshotIfGranted() { return granted ? generation : -1L; }
+
     synchronized boolean matches(long expected) {
         return granted && generation == expected;
     }
