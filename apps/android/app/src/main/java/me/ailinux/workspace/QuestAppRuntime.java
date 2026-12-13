@@ -111,7 +111,7 @@ final class QuestAppRuntime {
                 .put("spatial_feature", pm.hasSystemFeature("oculus.software.spatial"))
                 .put("accessibility_ready", DeviceControlService.isReady())
                 .put("input_control_ready", inputReady)
-                .put("input_backend", inputReady ? "android_accessibility" : "none")
+                .put("input_backend", QuestShizukuSupport.hidReady() ? "quest_shizuku_hid" : inputReady ? "android_accessibility" : "none")
                 .put("native_hid", QuestHidProbe.inspect(context, false).toJson())
                 .put("shizuku", QuestShizukuSupport.status())
                 .put("app_launch_granted", isGranted(context))

@@ -16,18 +16,29 @@ import org.json.JSONObject;
 import rikka.shizuku.Shizuku;
 
 /**
- * Official Shizuku API with local permission dialog and a bounded diagnostic.
- * No MCP operation can grant permission, start a privileged probe, or send input.
+ * Official Shizuku API, local permission dialog and separately consented HID session.
+ * No remote MCP operation can grant permission or start a privileged service.
  */
 final class QuestShizukuAdapter implements QuestShizukuSupport.Adapter {
     private static final int REQUEST = 2417;
     private static final long TIMEOUT_MS = 8000;
     private final Context context;
+    private final QuestHidSession input;
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile String lastProbe = "";
     private ProbeSession pending;
 
-    QuestShizukuAdapter(Context context) { this.context = context.getApplicationContext(); }
+    QuestShizukuAdapter(Context context) {
+        this.context = context.getApplicationContext();
+        input = new QuestHidSession(this.context);
+    }
+
+    @Override public boolean hidReady() { return input.ready(); }
+    @Override public long captureHidGrant() { return input.capture(); }
+    @Override public void setHidTransportReady(boolean ready) { input.setTransportReady(ready); }
+    @Override public JSONObject executeHid(JSONObject args, long grant, java.util.function.BooleanSupplier active) throws Exception {
+        return input.execute(args, grant, active);
+    }
 
     private boolean installed() {
         try {
@@ -61,7 +72,7 @@ final class QuestShizukuAdapter implements QuestShizukuSupport.Adapter {
         JSONObject out = new JSONObject().put("available", installed())
                 .put("binder_connected", connected).put("permission_granted", allowed)
                 .put("service_uid", uid).put("shell_authorized", connected && allowed && uid == 2000)
-                .put("hid_input_ready", false);
+                .put("hid_input_ready", input.ready()).put("hid_session", input.status());
         if (connected && allowed && uid == 2000 && !lastProbe.isEmpty())
             out.put("last_local_probe", new JSONObject(lastProbe));
         return out;
@@ -78,7 +89,7 @@ final class QuestShizukuAdapter implements QuestShizukuSupport.Adapter {
             return probe == null ? "Shizuku authorized. Run the local HID diagnostic."
                     : "Shizuku authorized. UHID: " + probe.optString("uhid_access", "unknown")
                     + " / uinput: " + probe.optString("uinput_access", "unknown")
-                    + ". No remote HID input is enabled.";
+                    + ". Virtual HID input requires a separate local session.";
         } catch (Exception e) { return "Shizuku status unavailable."; }
     }
 
@@ -143,6 +154,7 @@ final class QuestShizukuAdapter implements QuestShizukuSupport.Adapter {
         layout.addView(authorize);
         layout.addView(test);
         layout.addView(refresh);
+        input.addControls(activity, layout);
         update.run();
     }
 

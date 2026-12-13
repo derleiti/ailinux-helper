@@ -148,3 +148,38 @@ References:
 - https://developers.meta.com/vr/documentation/android-apps/port-an-existing-app/
 - https://developers.meta.com/vr/documentation/android-apps/features-overview/
 - https://developers.meta.com/vr/documentation/native/native-media-projection/
+
+
+### Quest virtual HID input (experimental, RC6)
+
+The Quest edition integrates the MIT-licensed Shizuku API and Android's existing
+`hid` command, in a non-daemon, ADB-shell-only UserService. No second HID app
+or arbitrary shell-command interface is installed. Shizuku must be installed,
+running, and explicitly authorized through its own local permission dialog.
+
+1. Pair the Helper to the intended AI; resume the paired lease and enable Live
+   Vision through the Android capture dialog.
+2. In the Quest Helper, choose "Authorize Shizuku (local permission)" and
+   "Start Virtual HID Control (10 min)", then accept the explicit local prompt.
+3. The app waits for both named devices in Android InputDevice before sharing
+   `computer_input`. It must not advertise Accessibility observation merely
+   because HID is ready. Allow up to one heartbeat interval (10 seconds) for
+   the existing durable lease's capabilities to refresh.
+4. Supported actions: relative `move` with integer delta_x/delta_y up to 508
+   per axis, click/double_click at current pointer, vertical scroll (detents,
+   positive down, max 12), and one key with optional Ctrl/Shift/Alt. Absolute
+   coordinates, semantic targets, arbitrary text, long holds, and system
+   navigation actions are not supported. Keyboard layout remains OS-defined.
+   Use Live Vision to verify each input; successful submission does not prove
+   that the intended VR surface reacted.
+5. The separate process-local session is never persisted. Stop it in the
+   Helper or disconnect. Revocation, screen off/lock, loss of display sharing,
+   transport detach/failure, Shizuku loss, or expiry stops the service. A
+   five-second independent service watchdog terminates stale sessions and the
+   fixed HID subprocess. No held buttons/keys across commands. Root service
+   identity, arbitrary paths, raw report injection and remote authorization
+   are rejected.
+
+Hardware compatibility of the Shizuku UserService and XR pointer routing
+must be tested before treating this candidate as production-ready. Never
+grant Shizuku permission by ADB or enable HID remotely.
