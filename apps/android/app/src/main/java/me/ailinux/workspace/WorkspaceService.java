@@ -229,7 +229,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         if(!active||activeCapture!=screenCapture)return;
         sendBroadcast(new Intent("me.ailinux.workspace.STATE").setPackage(getPackageName()));
         boolean ready=code!=null&&!code.trim().isEmpty();
-        getSystemService(NotificationManager.class).notify(8606,notification(ready?"Share ID ready · open the app":"Waiting for AI claim"));
+        getSystemService(NotificationManager.class).notify(8606,notification(ready?"Share ID ready · open the app":"Waiting for AI claim or existing lease confirmation"));
     }
 
     private void updateForeground(String text,boolean mediaProjection){

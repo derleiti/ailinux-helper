@@ -199,6 +199,8 @@ public final class TVMainActivity extends Activity {
 
     private void generatePair() {
         // Generating a Share ID does not grant remote-control or vision rights.
+        if(state.pairGenerationPending()){status.setText("Share ID registration is already running");return;}
+        state.markPairGenerating();
         pair.setText("Requesting Share ID…");
         startExecutor(WorkspaceService.ACTION_NEW_PAIR);
     }
@@ -235,7 +237,7 @@ public final class TVMainActivity extends Activity {
         if (state == null) return;
         if (pair != null) {
             String code = state.visiblePairCode();
-            pair.setText(code == null || code.isEmpty() ? "No Share ID yet" : code);
+            pair.setText(code == null || code.isEmpty() ? state.pairStatusLabel() : code+"\n"+state.pairStatusLabel());
         }
         if (controlButton != null) {
             controlButton.setText(state.computerControl()&&DeviceControlService.isReady()

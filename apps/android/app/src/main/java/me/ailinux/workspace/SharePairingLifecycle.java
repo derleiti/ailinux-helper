@@ -60,6 +60,10 @@ final class SharePairingLifecycle {
         return hasResumeCredential ? Update.RESUME_EXISTING : Update.DEFER;
     }
 
+    static boolean retryTransportTicket(boolean beforeHandshake, int failures) {
+        return beforeHandshake && failures < 4;
+    }
+
     static boolean shouldResumeAfterAck(boolean resumed, boolean waiting,
                                         boolean dirty, boolean hasResumeCredential) {
         return !resumed && hasResumeCredential && (!waiting || dirty);

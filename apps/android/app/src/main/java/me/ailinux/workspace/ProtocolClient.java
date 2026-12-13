@@ -38,6 +38,8 @@ final class ProtocolClient extends WebSocketListener {
     private volatile long shareRevision;
     private boolean shareAcknowledged;
     private boolean pairedLeaseAcknowledged;
+    private int preHandshakeTicketFailures;
+    private boolean advertisedDisplayReady;
     private long shareSentAtMs;
     private boolean shareDirty = true;
     private final ScreenCapture screenCapture;
@@ -86,6 +88,7 @@ final class ProtocolClient extends WebSocketListener {
     // settings and credentials belong to separate lifetimes.
     private void closeTransport(boolean revokeRemote){
         pairing.invalidateAttempt();
+        state.markPairChecking();
         QuestShizukuSupport.setHidTransportReady(false);
         shareRevision++;
         shareAcknowledged=false;
@@ -116,11 +119,14 @@ final class ProtocolClient extends WebSocketListener {
         try {
             QuestAppRuntime.rotatePairing(()->stop(true));
             pairing.requestNewId();
+            preHandshakeTicketFailures=0;
+            state.markPairGenerating();
             start();
         } catch (RuntimeException e) {
             closeTransport(false);
             pairing.stop();
             stopped.set(true);
+            state.markPairUnconfirmed();
             BugReporter.log("pairing_start_failed",e.getClass().getSimpleName());
             listener.onState("Could not start pairing · secure storage or local service unavailable");
         }
@@ -171,8 +177,9 @@ final class ProtocolClient extends WebSocketListener {
     }
 
     private boolean hidReady(){return state.screenObserve()&&screenCapture!=null&&screenCapture.isVisionActive()&&QuestShizukuSupport.hidReady();}
-    private JSONArray capabilities(){return capabilities(state.computerControl()&&DeviceControlService.isReady(),hidReady());}
-    private JSONArray capabilities(boolean inputReady,boolean hidReady){JSONArray out=new JSONArray();if(workspace!=null){for(int i=0;i<readCaps.length();i++)out.put(readCaps.optString(i));if("write".equals(selectedWorkspaceMode))out.put("file_edit").put("directory_create").put("workspace_clear").put("code_edit");}if(inputReady)out.put("computer_observe");if(inputReady||hidReady)out.put("computer_input");if(QuestControlPolicy.appOpsReady(inputReady,QuestAppRuntime.isGranted(context)))out.put("app_ops");if(state.screenObserve()&&screenCapture!=null&&screenCapture.isReady())out.put("computer_screenshot").put("vision_start").put("vision_status").put("vision_observe").put("vision_stop");if(state.clipboardRead())out.put("clipboard_read");if(state.clipboardWrite())out.put("clipboard_write");if(state.resourceAdvertise())out.put("device_info");if(state.remoteCompute())out.put("compute_execute");return out;}
+    private boolean displayReady(){return state.screenObserve()&&screenCapture!=null&&screenCapture.isReady();}
+    private JSONArray capabilities(){return capabilities(state.computerControl()&&DeviceControlService.isReady(),hidReady(),displayReady());}
+    private JSONArray capabilities(boolean inputReady,boolean hidReady,boolean displayReady){JSONArray out=new JSONArray();if(workspace!=null){for(int i=0;i<readCaps.length();i++)out.put(readCaps.optString(i));if("write".equals(selectedWorkspaceMode))out.put("file_edit").put("directory_create").put("workspace_clear").put("code_edit");}if(inputReady)out.put("computer_observe");if(inputReady||hidReady)out.put("computer_input");if(QuestControlPolicy.appOpsReady(inputReady,QuestAppRuntime.isGranted(context)))out.put("app_ops");if(displayReady)out.put("computer_screenshot").put("vision_start").put("vision_status").put("vision_observe").put("vision_stop");if(state.clipboardRead())out.put("clipboard_read");if(state.clipboardWrite())out.put("clipboard_write");if(state.resourceAdvertise())out.put("device_info");if(state.remoteCompute())out.put("compute_execute");return out;}
     private String workspaceMode(){return workspace==null?"off":selectedWorkspaceMode;}
     private synchronized SafWorkspace requireWorkspace(java.util.function.BooleanSupplier sessionActive){
         if(!sessionActive.getAsBoolean()||workspace==null||!Objects.equals(state.tree(),workspaceTree)||!state.mode().equals(selectedWorkspaceMode))
@@ -181,7 +188,7 @@ final class ProtocolClient extends WebSocketListener {
     }
     private JSONObject deviceResources()throws Exception{JSONObject out=new JSONObject().put("platform","android").put("os_version",Build.VERSION.RELEASE).put("model",Build.MODEL).put("arch",Build.SUPPORTED_ABIS.length>0?Build.SUPPORTED_ABIS[0]:System.getProperty("os.arch","")).put("cpu_cores",Runtime.getRuntime().availableProcessors());if(HelperEdition.isQuest(context.getPackageName()))out.put("helper_edition","quest-preview").put("quest_runtime",QuestAppRuntime.runtimeInfo(context,(state.computerControl()&&DeviceControlService.isReady())||hidReady(),state.remoteCompute()));ActivityManager manager=(ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);if(manager!=null){ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();manager.getMemoryInfo(info);out.put("ram_bytes",info.totalMem);}return out;}
     private JSONObject deviceInfo()throws Exception{if(!state.resourceAdvertise())throw new IllegalStateException("device info is not shared");JSONObject out=deviceResources();Intent battery=context.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));if(battery!=null){int level=battery.getIntExtra(BatteryManager.EXTRA_LEVEL,-1),scale=battery.getIntExtra(BatteryManager.EXTRA_SCALE,-1),status=battery.getIntExtra(BatteryManager.EXTRA_STATUS,-1),plugged=battery.getIntExtra(BatteryManager.EXTRA_PLUGGED,0),temperature=battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE),voltage=battery.getIntExtra(BatteryManager.EXTRA_VOLTAGE,-1);JSONObject b=new JSONObject().put("charging",status==BatteryManager.BATTERY_STATUS_CHARGING||status==BatteryManager.BATTERY_STATUS_FULL).put("plugged_usb",(plugged&BatteryManager.BATTERY_PLUGGED_USB)!=0).put("plugged_ac",(plugged&BatteryManager.BATTERY_PLUGGED_AC)!=0).put("plugged_wireless",Build.VERSION.SDK_INT>=17&&(plugged&BatteryManager.BATTERY_PLUGGED_WIRELESS)!=0);if(level>=0&&scale>0)b.put("level_percent",Math.round(level*1000f/scale)/10.0);if(temperature!=Integer.MIN_VALUE)b.put("temperature_c",temperature/10.0);if(voltage>=0)b.put("voltage_mv",voltage);out.put("battery",b);}UsbManager usb=(UsbManager)context.getSystemService(Context.USB_SERVICE);if(usb!=null)out.put("usb_host_devices",usb.getDeviceList().size());return out;}
-    private JSONObject nativeShareProfile(boolean accessibilityControl,boolean hidReady)throws Exception{JSONObject resources=new JSONObject().put("advertise",state.resourceAdvertise());if(state.resourceAdvertise())resources.put("inventory",deviceResources());boolean display=state.screenObserve()&&screenCapture!=null&&screenCapture.isReady();boolean controlRequested=state.computerControl();boolean accessibilityReady=DeviceControlService.isReady();boolean control=accessibilityControl||hidReady;boolean questAppGrant=QuestAppRuntime.isGranted(context);return new JSONObject().put("visibility",state.visibility()).put("clipboard",new JSONObject().put("read",state.clipboardRead()).put("write",state.clipboardWrite())).put("display",new JSONObject().put("observe",display).put("control",control)).put("device",new JSONObject().put("observe",false).put("requested",controlRequested||questAppGrant||hidReady).put("accessibility_ready",accessibilityReady).put("hid_input_ready",hidReady).put("app_control_only",questAppGrant&&!control).put("control",control||questAppGrant)).put("resources",resources).put("compute",new JSONObject().put("remote_requested",state.remoteCompute()).put("runtime","triforce_docker").put("available",state.remoteCompute()).put("ephemeral",true).put("internet","public_only").put("workspace_path","~/workspace"));}
+    private JSONObject nativeShareProfile(boolean accessibilityControl,boolean hidReady,boolean display)throws Exception{JSONObject resources=new JSONObject().put("advertise",state.resourceAdvertise());if(state.resourceAdvertise())resources.put("inventory",deviceResources());boolean controlRequested=state.computerControl();boolean accessibilityReady=DeviceControlService.isReady();boolean control=accessibilityControl||hidReady;boolean questAppGrant=QuestAppRuntime.isGranted(context);return new JSONObject().put("visibility",state.visibility()).put("clipboard",new JSONObject().put("read",state.clipboardRead()).put("write",state.clipboardWrite())).put("display",new JSONObject().put("observe",display).put("control",control)).put("device",new JSONObject().put("observe",false).put("requested",controlRequested||questAppGrant||hidReady).put("accessibility_ready",accessibilityReady).put("hid_input_ready",hidReady).put("app_control_only",questAppGrant&&!control).put("control",control||questAppGrant)).put("resources",resources).put("compute",new JSONObject().put("remote_requested",state.remoteCompute()).put("runtime","triforce_docker").put("available",state.remoteCompute()).put("ephemeral",true).put("internet","public_only").put("workspace_path","~/workspace"));}
     private synchronized void connect(){
         if(stopped.get()||!connecting.compareAndSet(false,true))return;
         final long attempt=pairing.beginAttempt();
@@ -194,7 +201,7 @@ final class ProtocolClient extends WebSocketListener {
         if(!resume.isEmpty()){
             requestResumeTicket(attempt,resume,pair);
         }else if(!pair.isEmpty()){
-            listener.onPairCode(state.visiblePairCode());
+            state.markPairChecking();
             requestSocketTicket(attempt,pair);
         }else if(state.hasStoredCredentials()){
             scheduleReconnect("Saved credential temporarily unavailable");
@@ -216,7 +223,27 @@ final class ProtocolClient extends WebSocketListener {
 
     private void rejectCredential(String message){
         connecting.set(false);stopped.set(true);pairing.stop();
+        state.markPairInvalid();
+        listener.onPairCode("");
         listener.onState(message);
+    }
+
+    private void handleRejectedTransportCredential(boolean beforeHandshake){
+        // The socket ticket itself can expire or land on a different worker.
+        // Re-exchange the existing saved credential, never mint a second Join ID.
+        boolean canRetry=handoffCode.isEmpty()&&state.hasCredentials()
+                &&SharePairingLifecycle.retryTransportTicket(beforeHandshake,preHandshakeTicketFailures);
+        closeTransport(false);
+        handoffCode="";
+        if(canRetry){
+            preHandshakeTicketFailures++;
+            scheduleReconnect("Transport ticket rejected · verifying existing Share ID");
+        }else if(beforeHandshake&&state.hasCredentials()){
+            stopped.set(true);pairing.stop();
+            state.markPairUnconfirmed();
+            listener.onPairCode("");
+            listener.onState("Could not verify transport ticket · retry existing share");
+        }else rejectCredential("Share ID invalid or expired · tap Generate new Share ID");
     }
 
     private void requestResumeTicket(final long attempt,String resume,final String pair){
@@ -267,6 +294,7 @@ final class ProtocolClient extends WebSocketListener {
                         String ticket=payload.optString("socket_ticket","").trim().toUpperCase(Locale.ROOT);
                         if(code.isEmpty()){retryAttempt(attempt,"Pair ticket returned no code");return;}
                         state.setPairCode(code);
+                        state.recordPairDeadline(payload.optLong("expires_seconds",900L));
                         if(!pairing.acceptNewId(attempt))return;
                         // Ticket issuance is not a registered helper. Keep the
                         // ID in encrypted storage but do not expose it yet.
@@ -292,7 +320,7 @@ final class ProtocolClient extends WebSocketListener {
                 try(Response x=r){
                     synchronized(ProtocolClient.this){
                         if(!currentAttempt(attempt))return;
-                        if(x.code()==403){rejectCredential("Share ID invalid or expired · tap Generate new Share ID");return;}
+                        if(x.code()==403){state.clearPairCode();rejectCredential("Share ID invalid or expired · tap Generate new Share ID");return;}
                         if(!x.isSuccessful()){retryAttempt(attempt,"Socket ticket rejected: "+x.code());return;}
                         ResponseBody body=x.body();
                         if(body==null){retryAttempt(attempt,"Socket ticket returned no body");return;}
@@ -345,8 +373,7 @@ final class ProtocolClient extends WebSocketListener {
                 }
                 String normalizedError=error.toLowerCase(Locale.ROOT);
                 if(normalizedError.contains("workspace credential")||normalizedError.contains("pairing code")){
-                    closeTransport(false);handoffCode="";
-                    rejectCredential("Share ID invalid or expired · tap Generate new Share ID");
+                    handleRejectedTransportCredential(!protocolConnected);
                 }else {
                     closeTransport(false);
                     scheduleReconnect("Server rejected workspace protocol");
@@ -369,10 +396,19 @@ final class ProtocolClient extends WebSocketListener {
                     }
                     if(!token.isEmpty()){
                         if(waiting)state.setResumeToken(token);
-                        else{state.setResumeCredential(token);handoffCode="";}
+                        else state.setResumeCredential(token);
                         listener.onResumeToken(token);
-                        listener.onPairCode(waiting?state.visiblePairCode():"");
                     }
+                    if(waiting)state.markPairReady();
+                    else{
+                        // A paired acknowledgement consumes the Join ID even if
+                        // the server reuses the already persisted resume secret.
+                        state.clearPairCode();
+                        state.markPairConsumed();
+                        handoffCode="";
+                    }
+                    preHandshakeTicketFailures=0;
+                    listener.onPairCode(waiting?state.visiblePairCode():"");
                     shareAcknowledged=true;
                     pairedLeaseAcknowledged=!waiting;
                     shareSentAtMs=0;
@@ -382,7 +418,7 @@ final class ProtocolClient extends WebSocketListener {
                     String connectedMessage="Workspace connected · "+effectiveMode;
                     if(workspace!=null&&"write".equals(state.mode())&&!"write".equals(effectiveMode))
                         connectedMessage+=" · write preference saved; this lease remains read-only";
-                    listener.onState(waiting?"Share ready · send the one-time Share ID to your AI":connectedMessage);
+                    listener.onState(waiting?"Share ready · send the one-time Share ID to your AI":connectedMessage+" · Share ID consumed");
                     // The initial one-time socket is not reusable after claim.
                     // Automatically switch to the already-issued durable lease,
                     // retaining the same pending ID, settings and MediaProjection.
@@ -432,11 +468,13 @@ final class ProtocolClient extends WebSocketListener {
         refreshWorkspace();
         boolean access=state.computerControl()&&DeviceControlService.isReady();
         boolean hid=hidReady();
-        JSONArray caps=capabilities(access,hid);
+        boolean display=displayReady();
+        JSONArray caps=capabilities(access,hid,display);
         String mode=workspaceMode();
-        requireQueued(socket,new JSONObject().put("jsonrpc","2.0").put("method","workspace/share").put("params",new JSONObject().put("task","").put("visibility",state.visibility()).put("access_mode",mode).put("mode",mode).put("capabilities",caps).put("resources",new JSONObject().put("workspace",new JSONObject().put("enabled",workspace!=null).put("mode",mode)).put("native",nativeShareProfile(access,hid)))));
+        requireQueued(socket,new JSONObject().put("jsonrpc","2.0").put("method","workspace/share").put("params",new JSONObject().put("task","").put("visibility",state.visibility()).put("access_mode",mode).put("mode",mode).put("capabilities",caps).put("resources",new JSONObject().put("workspace",new JSONObject().put("enabled",workspace!=null).put("mode",mode)).put("native",nativeShareProfile(access,hid,display)))));
         advertisedDeviceControlReady=access;
         advertisedHidReady=hid;
+        advertisedDisplayReady=display;
         shareAcknowledged=false;shareSentAtMs=android.os.SystemClock.elapsedRealtime();shareDirty=false;
     }
     private void handleToolCall(WebSocket socket,JSONObject msg,long acceptedQuestGrant,long acceptedHidGrant,long acceptedRevision){String id=String.valueOf(msg.opt("id"));String tool="";try{JSONObject outer=msg.getJSONObject("params").getJSONObject("arguments");tool=outer.optString("tool","");stage(socket,id,tool,"started");JSONObject args=outer.optJSONObject("arguments");if(args==null)args=new JSONObject();JSONObject data=execute(tool,args,acceptedQuestGrant,acceptedHidGrant,()->socket==ws&&!stopped.get()&&protocolConnected&&acceptedRevision==shareRevision);stage(socket,id,tool,"finished");socket.send(resultMessage(msg.opt("id"),data,false).toString());}catch(Exception e){try{stage(socket,id,tool,"failed");socket.send(resultMessage(msg.opt("id"),new JSONObject().put("ok",false).put("error",String.valueOf(e.getMessage())),true).toString());}catch(Exception ignored){}}}
@@ -451,22 +489,19 @@ final class ProtocolClient extends WebSocketListener {
     @Override public synchronized void onClosing(WebSocket socket,int code,String reason){
         if(socket!=ws){socket.close(code,reason);return;}
         // Acknowledge the peer close, then fence all work from this socket.
+        boolean beforeHandshake=!protocolConnected;
         ws=null;
         try{socket.close(code,reason);}catch(Exception ignored){}
-        closeTransport(false);
-        if(pairingCredentialRejected(code)){
-            handoffCode="";
-            rejectCredential("Share ID invalid or expired · tap Generate new Share ID");
-        }else scheduleReconnect("Server disconnected ("+code+")");
+        if(pairingCredentialRejected(code))handleRejectedTransportCredential(beforeHandshake);
+        else{closeTransport(false);scheduleReconnect("Server disconnected ("+code+")");}
     }
 
     @Override public synchronized void onClosed(WebSocket socket,int code,String reason){
         if(socket!=ws)return;
-        ws=null;closeTransport(false);
-        if(pairingCredentialRejected(code)){
-            handoffCode="";
-            rejectCredential("Share ID invalid or expired · tap Generate new Share ID");
-        }else scheduleReconnect("Disconnected ("+code+")");
+        boolean beforeHandshake=!protocolConnected;
+        ws=null;
+        if(pairingCredentialRejected(code))handleRejectedTransportCredential(beforeHandshake);
+        else{closeTransport(false);scheduleReconnect("Disconnected ("+code+")");}
     }
 
     @Override public synchronized void onFailure(WebSocket socket,Throwable t,Response response){
@@ -504,7 +539,7 @@ final class ProtocolClient extends WebSocketListener {
                     closeTransport(false);scheduleReconnect("Executor heartbeat timeout");return;
                 }
                 boolean access=state.computerControl()&&DeviceControlService.isReady();
-                if(access!=advertisedDeviceControlReady||hidReady()!=advertisedHidReady){
+                if(access!=advertisedDeviceControlReady||hidReady()!=advertisedHidReady||displayReady()!=advertisedDisplayReady){
                     shareDirty=true;
                 }
                 try{

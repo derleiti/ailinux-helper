@@ -398,7 +398,7 @@ test('android display control grant mirrors actual accessibility readiness', () 
   assert.match(protocol, /boolean controlRequested=state\.computerControl\(\)/);
   assert.match(protocol, /boolean accessibilityReady=DeviceControlService\.isReady\(\)/);
   assert.match(protocol, /boolean access=state\.computerControl\(\)&&DeviceControlService\.isReady\(\)/);
-  assert.match(protocol, /nativeShareProfile\(access,hid\)/);
+  assert.match(protocol, /nativeShareProfile\(access,hid,display\)/);
   assert.match(protocol, /boolean control=accessibilityControl\|\|hidReady/);
   assert.match(protocol, /private boolean hidReady\(\)\{return state\.screenObserve\(\)&&screenCapture!=null&&screenCapture\.isVisionActive\(\)&&QuestShizukuSupport\.hidReady\(\);\}/);
   assert.match(protocol, /put\("accessibility_ready",accessibilityReady\)/);
@@ -708,4 +708,19 @@ test('native projection lifetime is independent of idle frames and workspace tra
   const closeTransport = protocol.slice(protocol.indexOf('private void closeTransport('), protocol.indexOf('synchronized void stop(boolean'));
   assert.ok(closeTransport.length > 0);
   assert.doesNotMatch(closeTransport, /screenCapture\.(stop|shutdown)\(/);
+});
+
+test('share ID copy is server-acknowledged, expired or consumed IDs are hidden', () => {
+  const root=path.join(__dirname,'../../android/app/src/main/java/me/ailinux/workspace');
+  const protocol=fs.readFileSync(path.join(root,'ProtocolClient.java'),'utf8');
+  const store=fs.readFileSync(path.join(root,'StateStore.java'),'utf8');
+  const main=fs.readFileSync(path.join(root,'MainActivity.java'),'utf8');
+  assert.match(protocol,/state\.setPairCode\(code\);\s*state\.recordPairDeadline/);
+  assert.match(protocol,/if\(waiting\)state\.markPairReady\(\)/);
+  assert.match(protocol,/state\.clearPairCode\(\);\s*state\.markPairConsumed\(\)/);
+  assert.match(protocol,/retryTransportTicket\(beforeHandshake,preHandshakeTicketFailures\)/);
+  assert.match(store,/return shareId\.visible/);
+  assert.match(main,/copyShareId\.setEnabled\(!code\.isEmpty\(\)\)/);
+  assert.match(protocol,/boolean display=displayReady\(\);\s*JSONArray caps=capabilities\(access,hid,display\)/);
+  assert.match(protocol,/displayReady\(\)!=advertisedDisplayReady/);
 });

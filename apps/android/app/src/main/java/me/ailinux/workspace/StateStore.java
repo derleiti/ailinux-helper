@@ -11,6 +11,7 @@ final class StateStore {
     // MediaProjection consent cannot be persisted/replayed across process death.
     private static volatile boolean screenObserveSession = false;
     private static volatile boolean screenActivationPending = false;
+    private static final ShareIdPresentation shareId = new ShareIdPresentation();
     private final SharedPreferences prefs;
     private final SecureCredentialStore credentials;
     StateStore(Context context) {
@@ -34,12 +35,31 @@ final class StateStore {
         // Re-displaying/importing the same ID must not discard that credential.
         if (next.equals(pairCode())) return;
         credentials.replace("pair_code", next, next.isEmpty() ? null : "resume_token");
+        prefs.edit().remove("pair_deadline_ms").apply();
+        shareId.checking();
     }
     String pairCode() { return credentials.get("pair_code"); }
     void clearPairCode() { credentials.remove("pair_code"); }
     String visiblePairCode() {
         String[] snapshot=credentials.pairingSnapshot();
-        return SharePairingLifecycle.visibleCode(snapshot[0],snapshot[1]);
+        return shareId.visible(SharePairingLifecycle.visibleCode(snapshot[0],snapshot[1]),
+                prefs.getLong("pair_deadline_ms",0), System.currentTimeMillis());
+    }
+    void recordPairDeadline(long ttlSeconds) {
+        long ttl=Math.max(0,Math.min(900L,ttlSeconds));
+        prefs.edit().putLong("pair_deadline_ms",System.currentTimeMillis()+ttl*1000L).apply();
+    }
+    void markPairGenerating() { shareId.generating(); }
+    void markPairChecking() { if(!pairCode().isEmpty())shareId.checking(); }
+    void markPairReady() { shareId.ready(); }
+    void markPairConsumed() { shareId.consumed();prefs.edit().remove("pair_deadline_ms").apply(); }
+    void markPairInvalid() { shareId.invalid(); }
+    void markPairUnconfirmed() { shareId.unconfirmed(); }
+    boolean pairGenerationPending() { return shareId.pending(); }
+    String pairStatusLabel() {
+        String[] snapshot=credentials.pairingSnapshot();
+        return shareId.label(!snapshot[0].isEmpty(),!snapshot[1].isEmpty(),
+                prefs.getLong("pair_deadline_ms",0),System.currentTimeMillis());
     }
     boolean hasCredentials() {
         String[] snapshot=credentials.pairingSnapshot();
@@ -89,7 +109,7 @@ final class StateStore {
         prefs.edit().putString("visibility", value).apply();
     }
     String visibility() { return prefs.getString("visibility", "private"); }
-    void clearCredentials() { credentials.clear(); }
+    void clearCredentials() { credentials.clear();shareId.reset();prefs.edit().remove("pair_deadline_ms").apply(); }
 
     private void migrateLegacyCredentials() {
         String legacyPair = prefs.getString("pair_code", "");

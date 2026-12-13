@@ -75,6 +75,12 @@ public class SharePairingLifecycleTest {
         assertEquals(DEFER, SharePairingLifecycle.update(true,true,false,false));
     }
 
+    @Test public void rejectedPreHandshakeTicketRetriesOnlyExistingCredential() {
+        for(int i=0;i<4;i++)assertTrue(SharePairingLifecycle.retryTransportTicket(true,i));
+        assertFalse(SharePairingLifecycle.retryTransportTicket(true,4));
+        assertFalse(SharePairingLifecycle.retryTransportTicket(false,0));
+    }
+
     @Test public void initialRegistrationRequiresDurableCredential() {
         assertFalse(SharePairingLifecycle.canAcknowledge(true,true,"pending","",""));
         assertFalse(SharePairingLifecycle.canAcknowledge(true,true,"","resume",""));

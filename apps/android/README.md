@@ -216,8 +216,12 @@ capture before connecting: a local MediaProjection foreground service
 may exist without any paired executor.
 
 - **Generate new Share ID** is the only path that explicitly arms ticket
-  creation. The encrypted pending ID is copyable only after the backend
-  acknowledges that its helper is registered.
+  creation. The encrypted pending ID is copyable directly after the backend
+  acknowledges that its helper is registered, with no manual Reconnect step.
+  The UI distinguishes generating, verifying, server-confirmed fresh,
+  consumed and expired/invalid IDs. A rejected pre-handshake transport ticket
+  triggers at most four re-exchanges of the existing credential, never a new
+  Join ID. Copy is disabled for unverified and expired IDs.
 - A successful claim automatically migrates the initial one-time socket to
   the durable resume credential, with no second ID and no manual reconnect.
   Changes on an established resumed socket update its capability manifest
