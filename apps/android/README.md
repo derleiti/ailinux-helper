@@ -99,6 +99,23 @@ known harmless app while the Helper panel is active, confirm foreground visually
 verify refusal for a non-active, hidden, sleeping or locked panel, revoke the grant, and ensure the old
 capability is rejected. Test pairing, projection and reconnect regression.
 
+### Native HID diagnostics (Quest)
+
+The Quest Helper checks whether its **own application UID** can open
+`/dev/uhid` or `/dev/uinput`, without registering devices or sending reports.
+The result is shown by the local "Check native HID mouse / keyboard support"
+button and reported under `quest_runtime.native_hid` when device metadata
+is shared. An openable descriptor is not a functioning input backend.
+Neither a present `/system/bin/hid` nor successful ADB shell registration
+authorizes app-side input. The probe does not add permissions, use ADB, root,
+change SELinux, or advertise `computer_input`. That capability still
+requires the existing explicit Accessibility grant and ready service.
+
+For stock devices that deny direct access, a separately authorized HID
+peripheral (Bluetooth or USB) is a possible future backend. It must have
+its own explicit setup and consent; no hidden privilege escalation or
+automatic developer-shell fallback.
+
 The next release requires `android-quest` as part of the complete platform matrix. Before publishing that release, verify
 on an actual headset: panel launch/resizing, one-time Share ID and resume,
 background/sleep behavior, MediaProjection scope and revocation, available input
