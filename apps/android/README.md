@@ -183,3 +183,40 @@ running, and explicitly authorized through its own local permission dialog.
 Hardware compatibility of the Shizuku UserService and XR pointer routing
 must be tested before treating this candidate as production-ready. Never
 grant Shizuku permission by ADB or enable HID remotely.
+
+
+### Android / TV / Quest share lifecycle (RC7)
+
+Settings are stored immediately. Folder, write preference, clipboard,
+resource advertisement, local accessibility permission and Quest launch
+selection do not create or rotate an ID. The user can authorize screen
+capture before connecting: a local MediaProjection foreground service
+may exist without any paired executor.
+
+- **Generate new Share ID** is the only path that explicitly arms ticket
+  creation. The encrypted pending ID is copyable only after the backend
+  acknowledges that its helper is registered.
+- A successful claim automatically migrates the initial one-time socket to
+  the durable resume credential, with no second ID and no manual reconnect.
+  Changes on an established resumed socket update its capability manifest
+  in place. Changes during the initial registration are deferred, or resume
+  the same pending lease once the server supplies its durable credential.
+- **Reconnect existing share** resumes only existing credentials. No
+  automatic ticket generation after a failed resume, app restart, permission
+  change, or recovery. Async ticket callbacks from an invalidated attempt
+  cannot overwrite a newer pairing.
+- MediaProjection belongs to its own foreground-service lifecycle. Pair
+  rotation and transport refresh do not stop it or demote the foreground
+  service type. If Android itself revokes capture, the app shows that a new
+  system authorization is required instead of displaying a false active
+  checkbox. A process restart or APK update still requires new system
+  MediaProjection consent; the OS does not allow replaying old consent.
+- An existing backend read-only lease cannot silently escalate to write.
+  The local preference is saved; explicitly generate a fresh share when
+  you intentionally want a write-capable lease. Rotating a pairing also
+  ends the temporary Shizuku HID control session, so a different AI cannot
+  inherit an active input grant. Shizuku authorization remains separate.
+
+Regression tests cover explicit generation, stale callbacks, initial
+claim migration, deferred refresh and ID visibility before registration.
+Physical Android and Quest capture/rotation tests are still required.

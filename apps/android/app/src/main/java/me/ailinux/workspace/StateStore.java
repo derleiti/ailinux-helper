@@ -29,11 +29,16 @@ final class StateStore {
     String mode() { return prefs.getString("mode", "read_only"); }
     void setPairCode(String code) {
         String next = code == null ? "" : code.trim().toUpperCase(Locale.ROOT);
+        // A pending Join ID and its durable resume credential can coexist.
+        // Re-displaying/importing the same ID must not discard that credential.
+        if (next.equals(pairCode())) return;
         credentials.put("pair_code", next);
         if (!next.isEmpty()) credentials.remove("resume_token");
     }
     String pairCode() { return credentials.get("pair_code"); }
     void clearPairCode() { credentials.remove("pair_code"); }
+    String visiblePairCode() { return SharePairingLifecycle.visibleCode(pairCode(),resumeToken()); }
+    boolean hasCredentials() { return !resumeToken().isEmpty() || !pairCode().isEmpty(); }
     void setResumeToken(String token) { credentials.put("resume_token", token == null ? "" : token); }
     void setResumeCredential(String token) {
         String value = token == null ? "" : token;

@@ -790,7 +790,8 @@ public final class DeviceControlService extends AccessibilityService {
     }
 
     private void rebindWorkspaceShare() {
-        Intent intent = new Intent(this, WorkspaceService.class).setAction(WorkspaceService.ACTION_RECONNECT);
+        if (!WorkspaceService.isActive()) return;
+        Intent intent = new Intent(this, WorkspaceService.class).setAction(WorkspaceService.ACTION_REFRESH_SHARE);
         try {
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent); else startService(intent);
         } catch (Exception ignored) { }

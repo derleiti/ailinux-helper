@@ -10,7 +10,7 @@ import android.os.*;
 import androidx.core.app.NotificationCompat;
 
 public class WorkspaceService extends Service implements ProtocolClient.Listener {
-    public static final String ACTION_START="me.ailinux.workspace.START",ACTION_RECONNECT="me.ailinux.workspace.RECONNECT",ACTION_NEW_PAIR="me.ailinux.workspace.NEW_PAIR",ACTION_ENABLE_SCREEN="me.ailinux.workspace.ENABLE_SCREEN",ACTION_DISABLE_SCREEN="me.ailinux.workspace.DISABLE_SCREEN",ACTION_STOP="me.ailinux.workspace.STOP",EXTRA_HANDOFF="handoff_code",EXTRA_CAPTURE_RESULT="capture_result",EXTRA_CAPTURE_DATA="capture_data";
+    public static final String ACTION_START="me.ailinux.workspace.START",ACTION_RECONNECT="me.ailinux.workspace.RECONNECT",ACTION_REFRESH_SHARE="me.ailinux.workspace.REFRESH_SHARE",ACTION_NEW_PAIR="me.ailinux.workspace.NEW_PAIR",ACTION_ENABLE_SCREEN="me.ailinux.workspace.ENABLE_SCREEN",ACTION_DISABLE_SCREEN="me.ailinux.workspace.DISABLE_SCREEN",ACTION_STOP="me.ailinux.workspace.STOP",EXTRA_HANDOFF="handoff_code",EXTRA_CAPTURE_RESULT="capture_result",EXTRA_CAPTURE_DATA="capture_data";
     private static final String CHANNEL="workspace_executor";
     private static final int RECOVERY_REQUEST=8607;
     private static final long RECOVERY_INTERVAL_MS=10*60*1000L;
@@ -28,10 +28,12 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         createChannel();
         state=new StateStore(this);
         screenCapture=new ScreenCapture(this,()->new Handler(Looper.getMainLooper()).post(()->{
+            // The callback can be queued while a newer local projection starts.
+            if(screenCapture!=null&&screenCapture.isReady())return;
             state.setScreenObserve(false);
-            if(client!=null){client.stop(false);client.start();}
-            onState("Display observation stopped by Android");
-            updateForeground("Workspace executor active",false);
+            if(client!=null)client.refreshShare();
+            updateForeground("Display permission needs renewal",false);
+            onState("Display observation stopped by Android · restore vision when ready");
         }));
         client=new ProtocolClient(this,this,screenCapture);
         connectivityManager=getSystemService(ConnectivityManager.class);
@@ -58,48 +60,83 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
             stopSelf();
             return START_NOT_STICKY;
         }
-        state.setExecutorWanted(true);
-        scheduleRecoveryAlarm(this,RECOVERY_INTERVAL_MS);
+        String handoff=intent==null?null:intent.getStringExtra(EXTRA_HANDOFF);
+        boolean fresh=ACTION_NEW_PAIR.equals(action);
+        boolean reconnect=ACTION_RECONNECT.equals(action)||ACTION_START.equals(action);
+        if(fresh||(handoff!=null&&!handoff.isEmpty())||(reconnect&&state.hasCredentials())){
+            state.setExecutorWanted(true);
+        }else if(reconnect&&!state.hasCredentials()&&!client.isCreatingId()){
+            // Local capture alone is not consent to create a share.
+            state.setExecutorWanted(false);
+        }
+        if(state.executorWanted())scheduleRecoveryAlarm(this,RECOVERY_INTERVAL_MS);
+        else cancelRecoveryAlarm(this);
         acquireWakeLock();
-        // Pairing and transport reconnects must not remove the mediaProjection
-        // foreground-service type while the user-approved capture is active.
-        updateForeground("Starting workspace executor…",screenCapture!=null&&screenCapture.isReady());
+
+        // Never drop the mediaProjection foreground-service type during
+        // settings refresh, reconnect or Generate new Share ID.
+        updateForeground("Applying Helper settings…",screenCapture!=null&&screenCapture.isReady());
 
         if(ACTION_ENABLE_SCREEN.equals(action)){
             int result=intent==null?Activity.RESULT_CANCELED:intent.getIntExtra(EXTRA_CAPTURE_RESULT,Activity.RESULT_CANCELED);
             Intent data=Build.VERSION.SDK_INT>=33?intent.getParcelableExtra(EXTRA_CAPTURE_DATA,Intent.class):intent.getParcelableExtra(EXTRA_CAPTURE_DATA);
             try{
-                updateForeground("Display observation active",true);
-                screenCapture.start(result,data);
-                state.setScreenObserve(true);
-                client.stop(false);client.start();
-                onState("Display / vision observation shared");
+                if(!screenCapture.isReady()){
+                    if(result!=Activity.RESULT_OK||data==null)throw new IllegalStateException("Display permission missing");
+                    updateForeground("Display observation active",true);
+                    screenCapture.start(result,data);
+                }
+                state.setScreenObserve(screenCapture.isReady());
+                client.refreshShare();
+                onState(state.executorWanted()?"Display observation shared with existing lease"
+                        :"Display ready locally · generate a Share ID when you are ready");
             }catch(Exception e){
                 state.setScreenObserve(false);
                 screenCapture.stop();
-                updateForeground("Workspace executor active",false);
-                onState("Display sharing failed · "+e.getMessage());
+                updateForeground("Display permission needs renewal",false);
+                client.refreshShare();
+                onState("Display sharing failed · "+e.getClass().getSimpleName());
             }
-            return START_STICKY;
+            return keepOrStop(startId);
         }
+
         if(ACTION_DISABLE_SCREEN.equals(action)){
             state.setScreenObserve(false);
             screenCapture.stop();
             updateForeground("Workspace executor active",false);
-            client.stop(false);client.start();
+            client.refreshShare();
             onState("Display / vision observation revoked");
+            return keepOrStop(startId);
+        }
+
+        if(ACTION_REFRESH_SHARE.equals(action)){
+            client.refreshShare();
+            return keepOrStop(startId);
+        }
+
+        if(fresh){
+            client.startNewPairing();
             return START_STICKY;
         }
-        if(ACTION_RECONNECT.equals(action)){client.stop(false);client.start();return START_STICKY;}
-        if(ACTION_NEW_PAIR.equals(action)){client.startNewPairing();return START_STICKY;}
-        String handoff=intent==null?null:intent.getStringExtra(EXTRA_HANDOFF);
-        if(handoff!=null&&!handoff.isEmpty())client.setHandoffCode(handoff);
-        client.start();
-        return START_STICKY;
+        if(handoff!=null&&!handoff.isEmpty()){
+            client.startHandoff(handoff);
+            return START_STICKY;
+        }
+        if(state.executorWanted())client.startOrRefresh();
+        else onState("Settings saved · tap Generate new Share ID to pair");
+        return keepOrStop(startId);
+    }
+
+    private int keepOrStop(int startId){
+        if(state.executorWanted()||(screenCapture!=null&&screenCapture.isReady()))return START_STICKY;
+        releaseWakeLock();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelfResult(startId);
+        return START_NOT_STICKY;
     }
 
     @Override public void onTaskRemoved(Intent rootIntent){
-        if(client!=null)client.onNetworkAvailable();
+        if(client!=null&&state!=null&&state.executorWanted())client.onNetworkAvailable();
         if(state!=null&&state.executorWanted())scheduleRecoveryAlarm(this,5000L);
         super.onTaskRemoved(rootIntent);
     }
@@ -110,6 +147,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         if(connectivityManager!=null&&networkCallback!=null){try{connectivityManager.unregisterNetworkCallback(networkCallback);}catch(Exception ignored){}}
         if(client!=null)client.stop(false);
         if(screenCapture!=null)screenCapture.shutdown();
+        if(state!=null)state.setScreenObserve(false);
         releaseWakeLock();
         super.onDestroy();
     }

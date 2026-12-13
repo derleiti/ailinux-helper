@@ -10,6 +10,11 @@ public final class RecoveryReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context,Intent intent){
         StateStore state=new StateStore(context);
         if(!state.executorWanted())return;
+        if(!state.hasCredentials()&&!WorkspaceService.isActive()){
+            // No implicit ticket after process death or device reboot.
+            state.setExecutorWanted(false);
+            return;
+        }
         if(WorkspaceService.isActive()){
             WorkspaceService.scheduleRecoveryAlarm(context,10*60*1000L);
             return;
