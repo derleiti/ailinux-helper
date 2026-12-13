@@ -1,6 +1,7 @@
 package me.ailinux.workspace;
 
 import android.app.Activity;
+import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -10,6 +11,8 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.view.View;
+import android.view.Window;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -30,6 +33,8 @@ final class QuestAppRuntime {
     private static final String VR_CATEGORY = "com.oculus.intent.category.VR";
     private static final QuestLaunchGrant grant = new QuestLaunchGrant();
     private static volatile WeakReference<Activity> foreground = new WeakReference<>(null);
+    private static volatile WeakReference<Activity> topResumed = new WeakReference<>(null);
+    private static volatile WeakReference<Activity> windowFocused = new WeakReference<>(null);
 
     private QuestAppRuntime() { }
 
@@ -50,11 +55,45 @@ final class QuestAppRuntime {
     }
 
     static void resumed(Activity activity) {
-        if (HelperEdition.isQuest(activity.getPackageName())) foreground = new WeakReference<>(activity);
+        if (HelperEdition.isQuest(activity.getPackageName())) {
+            foreground = new WeakReference<>(activity);
+            windowFocusChanged(activity, activity.hasWindowFocus());
+        }
     }
 
     static void paused(Activity activity) {
         if (foreground.get() == activity) foreground = new WeakReference<>(null);
+        topResumedChanged(activity, false);
+        windowFocusChanged(activity, false);
+    }
+
+    static void topResumedChanged(Activity activity, boolean active) {
+        if (!HelperEdition.isQuest(activity.getPackageName())) return;
+        if (active && foreground.get() == activity) topResumed = new WeakReference<>(activity);
+        else if (topResumed.get() == activity) topResumed = new WeakReference<>(null);
+    }
+
+    static void windowFocusChanged(Activity activity, boolean focused) {
+        if (!HelperEdition.isQuest(activity.getPackageName())) return;
+        if (focused && foreground.get() == activity) windowFocused = new WeakReference<>(activity);
+        else if (windowFocused.get() == activity) windowFocused = new WeakReference<>(null);
+    }
+
+    private static boolean isUnlocked(Context context) {
+        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+        return keyguard != null && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked();
+    }
+
+    // All window/view inspection happens on the main thread.
+    private static boolean activePanel(Activity activity) {
+        if (activity == null || foreground.get() != activity
+                || activity.isFinishing() || activity.isDestroyed()) return false;
+        Window window = activity.getWindow();
+        View decor = window == null ? null : window.peekDecorView();
+        boolean visible = decor != null && decor.isAttachedToWindow()
+                && decor.isShown() && decor.getWindowVisibility() == View.VISIBLE;
+        return QuestControlPolicy.activePanel(visible, activity.hasWindowFocus(),
+                activity.isInMultiWindowMode(), topResumed.get() == activity);
     }
 
     private static boolean isInteractive(Context context) {
@@ -75,6 +114,10 @@ final class QuestAppRuntime {
                 .put("app_launch_granted", isGranted(context))
                 .put("app_launch_requires_focused_helper", true)
                 .put("helper_resumed", foreground.get() != null)
+                .put("helper_top_resumed", foreground.get() != null && topResumed.get() == foreground.get())
+                .put("helper_window_focused", foreground.get() != null && windowFocused.get() == foreground.get())
+                .put("app_launch_panel_policy", "visible_window_focus_or_multiwindow_top_resumed")
+                .put("device_unlocked", isUnlocked(context))
                 .put("screen_interactive", isInteractive(context))
                 .put("app_launch_backend", "android_launcher_intent")
                 .put("compute_runtime", remoteCompute ? "triforce_docker" : "not_shared")
@@ -111,14 +154,14 @@ final class QuestAppRuntime {
             Activity activity = foreground.get();
             if (!QuestControlPolicy.canLaunch(grant.matches(acceptedGrant),
                     activity != null && !activity.isFinishing() && !activity.isDestroyed(),
-                    activity != null && activity.hasWindowFocus(), isInteractive(context)))
+                    activePanel(activity), isInteractive(context), isUnlocked(context)))
                 throw new IllegalStateException("Wake the headset, focus the Quest Helper panel and enable app launch first");
             Intent intent = new Intent(Intent.ACTION_MAIN).addCategory(app.category)
                     .setClassName(app.packageName, app.activityName)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             synchronized (grant) {
                 if (!sessionActive.getAsBoolean() || !grant.matches(acceptedGrant)) throw new IllegalStateException("Quest app grant or session changed");
-                if (!isInteractive(context) || !activity.hasWindowFocus())
+                if (!isInteractive(context) || !isUnlocked(context) || !activePanel(activity))
                     throw new IllegalStateException("Quest Helper is no longer interactive and focused");
                 activity.startActivity(intent);
             }

@@ -20,7 +20,15 @@ final class QuestControlPolicy {
         return "list".equals(action) || "launch".equals(action) || "focus".equals(action);
     }
 
-    static boolean canLaunch(boolean grant, boolean foreground, boolean focused, boolean interactive) {
-        return grant && foreground && focused && interactive;
+    static boolean activePanel(boolean visible, boolean windowFocused,
+                               boolean multiWindow, boolean topResumed) {
+        // Horizon panels may be top-resumed without a conventional window focus.
+        // Never substitute ordinary onResume or visibility alone for activity selection.
+        return visible && (windowFocused || (multiWindow && topResumed));
+    }
+
+    static boolean canLaunch(boolean grant, boolean foreground, boolean activePanel,
+                             boolean interactive, boolean unlocked) {
+        return grant && foreground && activePanel && interactive && unlocked;
     }
 }
