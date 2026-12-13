@@ -116,6 +116,19 @@ peripheral (Bluetooth or USB) is a possible future backend. It must have
 its own explicit setup and consent; no hidden privilege escalation or
 automatic developer-shell fallback.
 
+### Optional Shizuku diagnostic
+
+Install and start official Shizuku using its documented ADB setup. The Quest
+APK alone includes the pinned Shizuku API/provider 13.1.5 (MIT).
+The protected provider uses Android INTERACT_ACROSS_USERS_FULL.
+Use the local Authorize Shizuku button and approve the manager dialog.
+Then use Test HID access via Shizuku. A short-lived, non-daemon UserService
+accepts only a fixed read-only descriptor probe under shell UID 2000.
+The UI and device_info report results; the service is removed after completion
+or timeout. This does not register a device, send reports, expose a privileged
+shell, or grant computer_input. Sui/root is not supported. Restart Shizuku
+after device reboot. Revoke authorization in the Shizuku manager when done.
+
 The next release requires `android-quest` as part of the complete platform matrix. Before publishing that release, verify
 on an actual headset: panel launch/resizing, one-time Share ID and resume,
 background/sleep behavior, MediaProjection scope and revocation, available input

@@ -30,8 +30,8 @@ android {
         applicationId 'me.ailinux.workspace.quest'
         minSdk 29
         targetSdk 35
-        versionCode 52
-        versionName '2.91.0-quest-rc.4'
+        versionCode 53
+        versionName '2.91.0-quest-rc.5'
     }
 
     buildTypes {
@@ -44,12 +44,14 @@ android {
 
     sourceSets {
         main {
-            java.srcDirs = ['../app/src/main/java']
+            java.srcDirs = ['../app/src/main/java', 'src/main/java']
             res.srcDirs = ['../app/src/main/res']
         }
     }
 
     sourceSets.test.java.srcDirs = ['../app/src/test/java']
+
+    buildFeatures { aidl true }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -58,6 +60,8 @@ android {
 }
 
 dependencies {
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
     implementation 'androidx.core:core:1.15.0'
     implementation 'androidx.documentfile:documentfile:1.0.1'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'

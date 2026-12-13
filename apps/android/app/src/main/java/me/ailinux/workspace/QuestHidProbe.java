@@ -38,7 +38,7 @@ final class QuestHidProbe {
         return cached;
     }
 
-    private static Access probe(String path) {
+    static Access probe(String path) {
         FileDescriptor fd = null;
         try {
             int flags = OsConstants.O_RDWR | OsConstants.O_NONBLOCK;

@@ -113,6 +113,7 @@ final class QuestAppRuntime {
                 .put("input_control_ready", inputReady)
                 .put("input_backend", inputReady ? "android_accessibility" : "none")
                 .put("native_hid", QuestHidProbe.inspect(context, false).toJson())
+                .put("shizuku", QuestShizukuSupport.status())
                 .put("app_launch_granted", isGranted(context))
                 .put("app_launch_requires_focused_helper", true)
                 .put("helper_resumed", foreground.get() != null)
