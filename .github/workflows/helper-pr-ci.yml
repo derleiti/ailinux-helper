@@ -1,0 +1,81 @@
+name: Helper PR validation
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'apps/**'
+      - 'features/**'
+      - 'assets/**'
+      - 'scripts/**'
+      - 'release.json'
+      - '.github/workflows/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helper-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Desktop and shared source contracts
+        working-directory: apps/desktop
+        run: npm run check
+      - name: Release manifest contracts
+        run: python3 -m unittest discover -s scripts/tests
+
+  android:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+      - name: Prepare Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager" --licenses >/dev/null
+          rc=${PIPESTATUS[1]}
+          set -o pipefail
+          (( rc == 0 )) || exit "$rc"
+          "$sdkmanager" "platform-tools" "platforms;android-35" "build-tools;34.0.0"
+      - name: Build, test and lint Android, TV and Quest
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :tvapp:assembleDebug :tvapp:lintDebug :questapp:testDebugUnitTest :questapp:assembleDebug :questapp:lintDebug
+      - name: Retain unit test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: helper-pr-unit-test-reports
+          path: |
+            apps/android/app/build/test-results/testDebugUnitTest/
+            apps/android/questapp/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+      - name: Retain debug Quest APK for test-only use
+        uses: actions/upload-artifact@v7
+        with:
+          name: helper-pr-quest-debug-not-production
+          path: apps/android/questapp/build/outputs/apk/debug/questapp-debug.apk
+          if-no-files-found: error

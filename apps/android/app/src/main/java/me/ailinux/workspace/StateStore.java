@@ -46,7 +46,9 @@ final class StateStore {
         return !snapshot[0].isEmpty() || !snapshot[1].isEmpty();
     }
     boolean hasStoredCredentials() {
-        return credentials.hasPairingMaterial() || prefs.contains("pair_code") || prefs.contains("resume_token");
+        return credentials.hasPairingMaterial()
+                || !prefs.getString("pair_code", "").isEmpty()
+                || !prefs.getString("resume_token", "").isEmpty();
     }
     void setResumeToken(String token) { credentials.put("resume_token", token == null ? "" : token); }
     void setResumeCredential(String token) {

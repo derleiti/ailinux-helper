@@ -90,6 +90,15 @@ public class QuestHidLifetimeTest {
         }
     }
 
+    @Test public void lateInboundRequestsNewAckOnlyForAttachedVision() {
+        assertFalse(QuestHidLifetime.needsTransportReack(true,true,false,20999L,1000L));
+        assertTrue(QuestHidLifetime.needsTransportReack(true,true,false,21000L,1000L));
+        assertFalse(QuestHidLifetime.needsTransportReack(false,true,false,21000L,1000L));
+        assertFalse(QuestHidLifetime.needsTransportReack(true,false,false,21000L,1000L));
+        assertFalse(QuestHidLifetime.needsTransportReack(true,true,true,21000L,1000L));
+        assertFalse(QuestHidLifetime.needsTransportReack(true,true,false,21000L,0L));
+    }
+
     @Test public void staleServerConnectionFailsClosed() {
         AtomicLong clock = new AtomicLong(1000L);
         QuestHidLifetime.Connection connection = new QuestHidLifetime.Connection(clock::get);

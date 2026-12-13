@@ -679,3 +679,15 @@ test('Android pairing acknowledgement and UI are tied to the durable lease', () 
   assert.match(main,/l\.addView\(pair\);status=text\(/);
   assert.doesNotMatch(protocol,/onState\("Server error · "\+error\)/);
 });
+
+test('Android recovery retries existing encrypted material without silently minting a new ID', () => {
+  const root = path.join(__dirname, '../../android/app/src/main/java/me/ailinux/workspace');
+  const protocol = fs.readFileSync(path.join(root, 'ProtocolClient.java'), 'utf8');
+  const recovery = fs.readFileSync(path.join(root, 'RecoveryReceiver.java'), 'utf8');
+  const service = fs.readFileSync(path.join(root, 'WorkspaceService.java'), 'utf8');
+  assert.match(protocol, /else if\(state\.hasStoredCredentials\(\)\)\{\s*scheduleReconnect\("Saved credential temporarily unavailable"\);\s*\}else if\(pairing\.mayCreate\(attempt\)\)/);
+  assert.match(recovery, /if\(state\.hasStoredCredentials\(\)\)WorkspaceService\.scheduleRecoveryAlarm/);
+  assert.match(protocol, /if\(stopped\.get\(\)\|\|!retryGeneration\.isCurrent\(scheduled\)\)return;\s*reconnectFuture=null;/);
+  assert.match(service, /if\(!state\.screenObserveWanted\(\)\)\{\s*state\.setScreenActivationPending\(false\);/);
+  assert.match(service, /state\.setScreenActivationPending\(false\);\s*if\(state\.executorWanted\(\)\)\{\s*onState\("Display ready locally · updating existing share"\);\s*client\.startOrRefresh\(\);/);
+});

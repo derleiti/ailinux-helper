@@ -37,6 +37,7 @@ final class ProtocolClient extends WebSocketListener {
     private final RetryGeneration retryGeneration = new RetryGeneration();
     private volatile long shareRevision;
     private boolean shareAcknowledged;
+    private boolean pairedLeaseAcknowledged;
     private long shareSentAtMs;
     private boolean shareDirty = true;
     private final ScreenCapture screenCapture;
@@ -88,6 +89,7 @@ final class ProtocolClient extends WebSocketListener {
         QuestShizukuSupport.setHidTransportReady(false);
         shareRevision++;
         shareAcknowledged=false;
+        pairedLeaseAcknowledged=false;
         shareSentAtMs=0;
         shareDirty=true;
         cancelReconnect();cancelHandshakeWatchdog();cancelHealthWatchdog();
@@ -194,6 +196,8 @@ final class ProtocolClient extends WebSocketListener {
         }else if(!pair.isEmpty()){
             listener.onPairCode(state.visiblePairCode());
             requestSocketTicket(attempt,pair);
+        }else if(state.hasStoredCredentials()){
+            scheduleReconnect("Saved credential temporarily unavailable");
         }else if(pairing.mayCreate(attempt)){
             createPairTicket(attempt);
         }else{
@@ -302,7 +306,7 @@ final class ProtocolClient extends WebSocketListener {
     }
     private static String enc(String value){try{return URLEncoder.encode(value,"UTF-8").replace("+","%20");}catch(Exception e){throw new IllegalArgumentException("URL encoding failed",e);}}
     private void openSocket(String key,String code,boolean resumed){
-        QuestShizukuSupport.setHidTransportReady(false);resumedSocket=resumed;shareAcknowledged=false;
+        QuestShizukuSupport.setHidTransportReady(false);resumedSocket=resumed;shareAcknowledged=false;pairedLeaseAcknowledged=false;
         String url="wss://api.ailinux.me/v1/mcp/node/connect?mode=workspace&client_version="+enc(clientVersion());
         Request.Builder request=new Request.Builder().url(url).header("X-AILinux-Machine-Id",state.machineId());
         if("handoff_code".equals(key))request.header("X-AILinux-Handoff-Code",code);
@@ -313,22 +317,32 @@ final class ProtocolClient extends WebSocketListener {
     @Override public synchronized void onOpen(WebSocket socket,Response response){if(socket!=ws){socket.cancel();return;}connecting.set(false);cancelReconnect();reconnectAttempt=0;protocolConnected=false;lastInboundAtMs=android.os.SystemClock.elapsedRealtime();startHandshakeWatchdog(socket);listener.onState("Transport connected · waiting for protocol handshake");}
     @Override public synchronized void onMessage(WebSocket socket,String text){
         if(socket!=ws||stopped.get())return;
-        long now=android.os.SystemClock.elapsedRealtime();
-        // A message after the HID silence limit is not a new local consent.
-        // Fence the previous grant and request a fresh acknowledged share.
-        if(resumedSocket&&protocolConnected&&state.screenObserve()&&screenCapture!=null
-                &&screenCapture.isVisionActive()&&lastInboundAtMs>0L
-                &&!QuestHidLifetime.fresh(now,lastInboundAtMs,QuestHidLifetime.SERVER_SILENCE_MS)){
-            QuestShizukuSupport.setHidTransportReady(false);
-            shareDirty=true;
-        }
-        lastInboundAtMs=now;
-        QuestShizukuSupport.noteTransportInbound();
         try{
             JSONObject msg=new JSONObject(text);
+            String method=msg.optString("method","");
+            long now=android.os.SystemClock.elapsedRealtime();
+            // Only a previously acknowledged, still-attached lease may request
+            // a new acknowledgement. No message can restore expired consent.
+            if(QuestHidLifetime.needsTransportReack(
+                    resumedSocket&&protocolConnected&&pairedLeaseAcknowledged,
+                    state.screenObserve()&&screenCapture!=null&&screenCapture.isVisionActive(),
+                    "workspace/detached".equals(method)||"workspace/revoked".equals(method),
+                    now,lastInboundAtMs)){
+                QuestShizukuSupport.setHidTransportReady(false);
+                shareDirty=true;
+            }
+            lastInboundAtMs=now;
+            QuestShizukuSupport.noteTransportInbound();
             String error=msg.optString("error","");
             if(!error.isEmpty()){
-                QuestShizukuSupport.setHidTransportReady(false);
+                JSONObject rpcError=msg.optJSONObject("error");
+                if(rpcError!=null&&WorkspaceRpcPolicy.nonFatalRequestError(
+                        protocolConnected&&shareAcknowledged&&pairedLeaseAcknowledged,
+                        msg.optString("jsonrpc",""),msg.has("id")&&!msg.isNull("id"),
+                        method,rpcError.optInt("code",0),rpcError.optString("message",""))){
+                    BugReporter.log("workspace_rpc_error","code="+rpcError.optInt("code"));
+                    return;
+                }
                 String normalizedError=error.toLowerCase(Locale.ROOT);
                 if(normalizedError.contains("workspace credential")||normalizedError.contains("pairing code")){
                     closeTransport(false);handoffCode="";
@@ -339,7 +353,6 @@ final class ProtocolClient extends WebSocketListener {
                 }
                 return;
             }
-            String method=msg.optString("method","");
             switch(method){
                 case "connected":
                     protocolConnected=true;cancelHandshakeWatchdog();
@@ -361,6 +374,7 @@ final class ProtocolClient extends WebSocketListener {
                         listener.onPairCode(waiting?state.visiblePairCode():"");
                     }
                     shareAcknowledged=true;
+                    pairedLeaseAcknowledged=!waiting;
                     shareSentAtMs=0;
                     QuestShizukuSupport.setHidTransportReady(resumedSocket&&protocolConnected&&!waiting
                             &&state.screenObserve()&&screenCapture!=null&&screenCapture.isVisionActive());
@@ -380,6 +394,7 @@ final class ProtocolClient extends WebSocketListener {
                     }
                     return;
                 case "workspace/detached":
+                    pairedLeaseAcknowledged=false;
                     QuestShizukuSupport.setHidTransportReady(false);
                     listener.onState("AI detached · lease retained");return;
                 case "ping":

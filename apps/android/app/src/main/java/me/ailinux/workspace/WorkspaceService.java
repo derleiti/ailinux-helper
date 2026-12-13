@@ -94,6 +94,12 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         updateForeground("Applying Helper settings…",screenCapture!=null&&screenCapture.isReady());
 
         if(ACTION_ENABLE_SCREEN.equals(action)){
+            // A queued projection result is not consent after local revocation.
+            if(!state.screenObserveWanted()){
+                state.setScreenActivationPending(false);
+                onState("Display observation revoked");
+                return keepOrStop(startId);
+            }
             int result=intent==null?Activity.RESULT_CANCELED:intent.getIntExtra(EXTRA_CAPTURE_RESULT,Activity.RESULT_CANCELED);
             Intent data=Build.VERSION.SDK_INT>=33?intent.getParcelableExtra(EXTRA_CAPTURE_DATA,Intent.class):intent.getParcelableExtra(EXTRA_CAPTURE_DATA);
             try{

@@ -13,6 +13,13 @@ final class QuestHidLifetime {
         return last >= 0 && now >= last && now - last < limit;
     }
 
+    /** A fresh share acknowledgement may restore eligibility, never old consent. */
+    static boolean needsTransportReack(boolean attached, boolean vision, boolean detaching,
+                                       long now, long lastInbound) {
+        return attached && vision && !detaching && lastInbound > 0
+                && !fresh(now, lastInbound, SERVER_SILENCE_MS);
+    }
+
     /** The service cannot renew a heartbeat which has already expired. */
     static final class Heartbeat {
         private final LongSupplier clock;

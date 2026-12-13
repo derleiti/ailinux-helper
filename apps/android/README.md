@@ -183,7 +183,11 @@ running, and explicitly authorized through its own local permission dialog.
    grant revocation, transport detach/failure and Shizuku loss end consent.
    A five-second independent service watchdog removes stale HID devices;
    a twenty-second server-message freshness check also fences silent
-   connections. Old consent dialogs cannot authorize a different connection.
+   connections. After a silence, the client requests a fresh share acknowledgement
+   on an attached lease; a new local approval is still required. A correlated,
+   ordinary JSON-RPC request error does not revoke a healthy session; transport,
+   credential and authorization failures remain fail-closed.
+   Old consent dialogs cannot authorize a different connection.
    A reconnection or new Share ID requires fresh local HID consent. No held buttons/keys across commands. Root service
    identity, arbitrary paths, raw report injection and remote authorization
    are rejected.
