@@ -193,7 +193,11 @@ jobs:
           quest_version=$(apk_version "$quest_apk")
           test "$phone_version" = "$base_version"
           for preview in "$tv_version" "$quest_version"; do
-            [[ "$preview" == "$base_version" || "$preview" =~ ^${base_version//./\.}-rc\.[0-9]+$ ]]
+            if [[ "$preview" != "$base_version" ]]; then
+              [[ "$preview" == "$base_version"-rc.* ]]
+              rc_number="${preview#"$base_version"-rc.}"
+              [[ "$rc_number" =~ ^[1-9][0-9]*$ ]]
+            fi
           done
           out="AILinux-Helper-${phone_version}-android.apk"
           tv_out="AILinux-Helper-${tv_version}-android-tv.apk"
