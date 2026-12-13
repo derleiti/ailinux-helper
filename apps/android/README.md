@@ -264,3 +264,11 @@ stable Helper download catalog. A tagged production update must retain the
 established production signing certificate and pass the platform manifest
 and package checks. System security warnings must be investigated through
 Android's supported review and distribution processes.
+
+### Stable release backlog
+
+- P1: Guided local HID hardware wizard with sanitized JSON test report (no credentials or screen images).
+- P1: Review each candidate against the regression checklist; owner approves merge and release.
+- P2: Maintain separate hardware validation matrix for Pixel/Android, Quest 3, Quest 3S, Android TV and Linux desktop. No platform is promoted solely from another platform's test result.
+
+The local health log records frame age, advertised capabilities and acknowledged lease state every five minutes during a connected session. A periodic manifest refresh reconciles the existing lease without creating a Share ID. This is not a server-side readback of the lease. The QR contains only the currently verified one-time Share ID and is generated locally.

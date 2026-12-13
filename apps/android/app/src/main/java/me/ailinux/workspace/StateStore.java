@@ -56,6 +56,10 @@ final class StateStore {
     void markPairInvalid() { shareId.invalid(); }
     void markPairUnconfirmed() { shareId.unconfirmed(); }
     boolean pairGenerationPending() { return shareId.pending(); }
+    long pairRemainingSeconds() {
+        long deadline=prefs.getLong("pair_deadline_ms",0);
+        return deadline<=0?-1:Math.max(0,(deadline-System.currentTimeMillis())/1000L);
+    }
     String pairStatusLabel() {
         String[] snapshot=credentials.pairingSnapshot();
         return shareId.label(!snapshot[0].isEmpty(),!snapshot[1].isEmpty(),
