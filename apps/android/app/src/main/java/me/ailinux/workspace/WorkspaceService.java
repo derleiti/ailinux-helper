@@ -61,7 +61,9 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         state.setExecutorWanted(true);
         scheduleRecoveryAlarm(this,RECOVERY_INTERVAL_MS);
         acquireWakeLock();
-        updateForeground("Starting workspace executor…",false);
+        // Pairing and transport reconnects must not remove the mediaProjection
+        // foreground-service type while the user-approved capture is active.
+        updateForeground("Starting workspace executor…",screenCapture!=null&&screenCapture.isReady());
 
         if(ACTION_ENABLE_SCREEN.equals(action)){
             int result=intent==null?Activity.RESULT_CANCELED:intent.getIntExtra(EXTRA_CAPTURE_RESULT,Activity.RESULT_CANCELED);
