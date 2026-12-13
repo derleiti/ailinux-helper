@@ -779,7 +779,8 @@ test('Quest HID uses canonical native grants and never assumes accessibility or 
   const hid=fs.readFileSync(path.join(__dirname,'../../android/questapp/src/main/java/me/ailinux/workspace/QuestHidSession.java'),'utf8');
   assert.match(protocol,/if\(inputReady\)out\.put\("computer_observe"\);if\(inputReady\|\|hidReady\)out\.put\("computer_input"\)/);
   assert.match(protocol,/if\(QuestControlPolicy\.appOpsReady\(inputReady,QuestAppRuntime\.isGranted\(context\)\)\)out\.put\("app_ops"\)/);
-  assert.match(protocol,/if\(isQuest\(\)\)resources\.put\("native",nativeProfile\);\s*else params\.put\("native",nativeProfile\)/);
+  assert.match(protocol,/resources\.put\("native",nativeProfile\)/);
+  assert.doesNotMatch(protocol,/params\.put\("native",nativeProfile\)/);
   assert.match(protocol,/boolean control=accessibilityControl\|\|hidReady;/);
   assert.match(protocol,/questShare\.acknowledged\(resumedSocket&&!waiting,p\.optJSONArray\("capabilities"\)==null/);
   const refresh=protocol.slice(protocol.indexOf('synchronized void refreshQuestCapabilities()'),protocol.indexOf('private static java.util.Set<String> capabilitySet'));
@@ -790,4 +791,26 @@ test('Quest HID uses canonical native grants and never assumes accessibility or 
   assert.match(hid,/changed\("active; both virtual input devices verified"\)/);
   assert.match(hid,/changed\("revoked: "\+reason\)/);
   assert.match(hid,/foreground_verified=false/);
+});
+
+test('Quest drag is local-HID gated and cleanup cannot emit non-neutral input after revocation',()=>{
+  const root=path.join(__dirname,'../../android/app/src/main/java/me/ailinux/workspace');
+  const quest=path.join(__dirname,'../../android/questapp/src/main/java/me/ailinux/workspace');
+  const protocol=fs.readFileSync(path.join(root,'ProtocolClient.java'),'utf8');
+  const service=fs.readFileSync(path.join(quest,'QuestHidInputService.java'),'utf8');
+  const session=fs.readFileSync(path.join(quest,'QuestHidSession.java'),'utf8');
+  assert.match(protocol,/if\(hidReady&&isQuest\(\)\)out\.put\("quest_hid_drag"\)/);
+  assert.match(protocol,/isQuest\(\)&&acceptedHidGrant<0&&\("mouse_down"/);
+  assert.match(session,/s\.generation != grant \|\| !ready\(\)/);
+  assert.match(session,/case "mouse_down": case "mouse_up":[\s\S]*?requireDispatch\(s,sessionActive\);[\s\S]*?remote\.mouseDown\(heldButton\)/);
+  assert.match(service,/private void beginAction\(\) \{\s*requireOwner\(\);\s*if \(!live\(\)\)/);
+  assert.match(service,/public void mouseUp\(int button\)[\s\S]*?requireOwner\(\);\s*if\(!live\(\)\)/);
+  assert.match(service,/pointer\.move\(dx,dy,SystemClock\.elapsedRealtime\(\),data->report\(MOUSE,data\)\)/);
+  assert.match(service,/newScheduledThreadPool\(2\)/);
+  const terminate=service.slice(service.indexOf('private void terminate()'),service.indexOf('@Override public void destroy()'));
+  assert.match(terminate,/heartbeatLease\.stop\(\)/);
+  assert.match(terminate,/pointer\.release\(data->neutralReport\(MOUSE,4\)\)/);
+  assert.match(terminate,/neutralReport\(KEYBOARD,8\)/);
+  assert.match(terminate,/destroyForcibly\(\)/);
+  assert.doesNotMatch(terminate,/report\(MOUSE,QuestHidCommand\.mouseReport\(/);
 });

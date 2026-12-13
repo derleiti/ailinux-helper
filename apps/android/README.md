@@ -314,3 +314,40 @@ Acceptance sequence (use a disposable test screen and no sensitive text):
 
 Logs contain action names and readiness/announcement states only, not text,
 key payloads, Share IDs or tokens.
+
+#### Quest drag (HID mouse hold)
+
+The Quest-only `quest_hid_drag` capability marker is advertised with
+`computer_input` only during an authorized, verified virtual HID session.
+It is not a new authorization or a callable tool. The MCP action schema
+must also support `mouse_down` and `mouse_up`; until the matching
+TriForce interface is deployed and rediscovered, new actions are not
+available to agents using the old schema.
+
+Position the pointer with relative `move`, then use `mouse_down` with
+one button, one or more bounded relative `move` calls, and `mouse_up`
+with the same button. Do not send absolute coordinates. The mouse button
+bit is kept across every report chunk; click, wheel and keyboard are
+rejected during a hold. A release bypasses the normal rate limit.
+The hold releases after 10 seconds without nonzero movement or 30 seconds
+total (watchdog polling at one second); this does not set a duration limit
+on the authorized HID session. Stop HID, disconnect, lock or loss of Vision
+revokes the HID session. The service attempts fixed neutral mouse/keyboard
+reports and removes the UHID devices; independent heartbeat and process
+termination are fallbacks. A report submission is not proof of compositor
+behavior.
+
+Hardware acceptance: position at an actual panel resize handle, down,
+move toward the panel center, up; confirm visible size change and
+`held_mouse_buttons=0`. Then repeat with a movable panel handle and
+confirm position change. While holding in a disposable panel, test explicit
+STOP HID, network interruption, Vision stop and idle timeout individually.
+For revoked sessions verify later input is rejected, the mouse is not held
+and the virtual devices disappear; for idle timeout verify the mouse is
+released while the session stays active. Observe actual results in Vision.
+The `quest_hid_input` and `quest_hid_drag` logs expose only action/status
+and held mask, never typed text, credentials, or key payloads.
+Horizon OS may reject system panel resize or move via a virtual HID pointer;
+this is not assumed to work. Current Quest launcher supports list/launch/
+focus only, no supported general-purpose window resize API has been
+verified. Do not bypass the compositor or invoke hidden privileged APIs.
