@@ -64,6 +64,15 @@ jobs:
           "$sdkmanager" "platform-tools" "platforms;android-35" "build-tools;34.0.0"
       - name: Build, test and lint Android, TV and Quest
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :tvapp:assembleDebug :tvapp:lintDebug :questapp:testDebugUnitTest :questapp:assembleDebug :questapp:lintDebug
+      - name: Verify ZXing attribution in all debug APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          for module in app questapp tvapp; do
+            for notice in LICENSE NOTICE attribution; do
+              unzip -p "$module/build/outputs/apk/debug/$module-debug.apk" "assets/third_party/zxing-$notice.txt" | cmp - "app/src/main/assets/third_party/zxing-$notice.txt"
+            done
+          done
       - name: Retain unit test reports
         if: always()
         uses: actions/upload-artifact@v7

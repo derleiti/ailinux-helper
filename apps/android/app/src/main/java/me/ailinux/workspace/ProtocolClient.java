@@ -40,9 +40,7 @@ final class ProtocolClient extends WebSocketListener {
     private boolean pairedLeaseAcknowledged;
     private int preHandshakeTicketFailures;
     private boolean advertisedDisplayReady;
-    private long lastDiagnosticMs;
-    private long lastReannounceMs;
-    private static final long DIAGNOSTIC_INTERVAL_MS=300000L;
+    private final ShareHealthPolicy shareHealth=new ShareHealthPolicy();
     private long shareSentAtMs;
     private boolean shareDirty = true;
     private final ScreenCapture screenCapture;
@@ -478,7 +476,7 @@ final class ProtocolClient extends WebSocketListener {
         advertisedDeviceControlReady=access;
         advertisedHidReady=hid;
         advertisedDisplayReady=display;
-        lastReannounceMs=android.os.SystemClock.elapsedRealtime();
+        shareHealth.announced(android.os.SystemClock.elapsedRealtime());
         shareAcknowledged=false;shareSentAtMs=android.os.SystemClock.elapsedRealtime();shareDirty=false;
     }
     private void handleToolCall(WebSocket socket,JSONObject msg,long acceptedQuestGrant,long acceptedHidGrant,long acceptedRevision){String id=String.valueOf(msg.opt("id"));String tool="";try{JSONObject outer=msg.getJSONObject("params").getJSONObject("arguments");tool=outer.optString("tool","");stage(socket,id,tool,"started");JSONObject args=outer.optJSONObject("arguments");if(args==null)args=new JSONObject();JSONObject data=execute(tool,args,acceptedQuestGrant,acceptedHidGrant,()->socket==ws&&!stopped.get()&&protocolConnected&&acceptedRevision==shareRevision);stage(socket,id,tool,"finished");socket.send(resultMessage(msg.opt("id"),data,false).toString());}catch(Exception e){try{stage(socket,id,tool,"failed");socket.send(resultMessage(msg.opt("id"),new JSONObject().put("ok",false).put("error",String.valueOf(e.getMessage())),true).toString());}catch(Exception ignored){}}}
@@ -547,8 +545,7 @@ final class ProtocolClient extends WebSocketListener {
                     shareDirty=true;
                 }
                 try{
-                    if(now-lastDiagnosticMs>=DIAGNOSTIC_INTERVAL_MS){
-                        lastDiagnosticMs=now;
+                    if(shareHealth.diagnosticDue(now)){
                         JSONObject vision=screenCapture==null?new JSONObject():screenCapture.visionStatus();
                         BugReporter.log("workspace_health", "lease_ack="+pairedLeaseAcknowledged
                                 +" share_ack="+shareAcknowledged+" capture_ready="+displayReady()
@@ -556,8 +553,7 @@ final class ProtocolClient extends WebSocketListener {
                                 +" capabilities="+capabilities().toString());
                     }
                     // Reconcile on the same acknowledged lease, never generate a new ID.
-                    if(resumedSocket&&pairedLeaseAcknowledged&&shareAcknowledged
-                            &&displayReady()&&now-lastReannounceMs>=DIAGNOSTIC_INTERVAL_MS)shareDirty=true;
+                    if(shareHealth.reannounceDue(now,resumedSocket,pairedLeaseAcknowledged,shareAcknowledged,displayReady()))shareDirty=true;
                     if(shareDirty)applyShareUpdate();
                     if(socket==ws){
                         requireQueued(socket,new JSONObject().put("jsonrpc","2.0").put("method","ping")

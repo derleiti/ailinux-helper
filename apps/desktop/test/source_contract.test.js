@@ -676,7 +676,12 @@ test('Android pairing acknowledgement and UI are tied to the durable lease', () 
   assert.match(lifecycle,/return hasResume && \(!waiting \|\| nonempty\(pendingId\)\)/);
   assert.match(main,/WorkspaceService\.currentStatus\(\)/);
   assert.match(service,/currentStatus=value/);
-  assert.match(main,/l\.addView\(pair\);status=text\(/);
+  const idField=main.indexOf('l.addView(pair);');
+  const idStatus=main.indexOf('l.addView(shareIdStatus);');
+  const qr=main.indexOf('l.addView(shareQr,');
+  const serviceStatus=main.indexOf('l.addView(status);');
+  assert.ok(idField>=0&&idField<idStatus&&idStatus<qr&&qr<serviceStatus,
+    'Share ID, verification label, QR and service status must remain visible in order');
   assert.doesNotMatch(protocol,/onState\("Server error · "\+error\)/);
 });
 
@@ -723,4 +728,27 @@ test('share ID copy is server-acknowledged, expired or consumed IDs are hidden',
   assert.match(main,/copyShareId\.setEnabled\(!code\.isEmpty\(\)\)/);
   assert.match(protocol,/boolean display=displayReady\(\);\s*JSONArray caps=capabilities\(access,hid,display\)/);
   assert.match(protocol,/displayReady\(\)!=advertisedDisplayReady/);
+});
+
+test('share QR is local, cleared on pause and gated by verified ID',()=>{
+  const root=path.join(__dirname,'../../android/app/src/main/java/me/ailinux/workspace');
+  const main=fs.readFileSync(path.join(root,'MainActivity.java'),'utf8');
+  const qr=fs.readFileSync(path.join(root,'ShareQr.java'),'utf8');
+  assert.match(qr,/new QRCodeWriter\(\)\.encode\(/);
+  assert.doesNotMatch(qr,/\b(?:java\.net|okhttp3|android\.webkit|HttpURLConnection|Socket|URL)\b/);
+  assert.match(main,/String code=state\.visiblePairCode\(\);showPairCode\(code,true\)/);
+  assert.match(main,/updateShareQr\(""\);QuestAppRuntime\.paused/);
+  assert.match(main,/if\(code\.isEmpty\(\)\)return;\s*try\{\s*com\.google\.zxing\.common\.BitMatrix matrix=ShareQr\.encode/);
+  assert.match(main,/android\.content\.extra\.IS_SENSITIVE/);
+});
+test('lease repair and heartbeat cannot create an ID or grant disabled capture',()=>{
+  const root=path.join(__dirname,'../../android/app/src/main/java/me/ailinux/workspace');
+  const protocol=fs.readFileSync(path.join(root,'ProtocolClient.java'),'utf8');
+  const health=protocol.slice(protocol.indexOf('private synchronized void startHealthWatchdog'),protocol.indexOf('private synchronized void scheduleReconnect'));
+  assert.ok(health.length>0);
+  assert.match(health,/shareHealth\.diagnosticDue\(now\)/);
+  assert.match(health,/shareHealth\.reannounceDue\(now,resumedSocket,pairedLeaseAcknowledged,shareAcknowledged,displayReady\(\)\)/);
+  assert.match(health,/if\(shareDirty\)applyShareUpdate\(\)/);
+  assert.doesNotMatch(health,/createPairTicket|startNewPairing|requestNewId|setScreenObserve\(true\)/);
+  assert.match(protocol,/private boolean displayReady\(\)\{return state\.screenObserve\(\)&&screenCapture!=null&&screenCapture\.isReady\(\);\}/);
 });

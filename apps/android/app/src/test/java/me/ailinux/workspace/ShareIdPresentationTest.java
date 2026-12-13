@@ -15,6 +15,11 @@ public class ShareIdPresentationTest {
         assertEquals("",state.visible("pending",900,900));
         assertTrue(state.label(true,true,900,900).contains("expired"));
     }
+    @Test public void countdownRoundsUpUntilExpiry(){
+        assertEquals(1L,ShareIdPresentation.remainingSeconds(900L,899L));
+        assertEquals(0L,ShareIdPresentation.remainingSeconds(900L,900L));
+        assertEquals(-1L,ShareIdPresentation.remainingSeconds(0L,900L));
+    }
     @Test public void consumedIdCannotBeCopiedAgain(){
         ShareIdPresentation state=new ShareIdPresentation();
         state.ready();state.consumed();

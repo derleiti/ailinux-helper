@@ -272,3 +272,7 @@ Android's supported review and distribution processes.
 - P2: Maintain separate hardware validation matrix for Pixel/Android, Quest 3, Quest 3S, Android TV and Linux desktop. No platform is promoted solely from another platform's test result.
 
 The local health log records frame age, advertised capabilities and acknowledged lease state every five minutes during a connected session. A periodic manifest refresh reconciles the existing lease without creating a Share ID. This is not a server-side readback of the lease. The QR contains only the currently verified one-time Share ID and is generated locally.
+
+#### QR dependency and validation
+
+ZXing Core 3.5.3 is pinned, Apache-2.0, and has no additional runtime dependencies in its Maven POM. License and notices are packaged in all three native APKs. `ShareQr` only accepts in-memory text and produces a bitmap; no network or remote QR service is used. Unit tests round-trip a noncredential fixture. The periodic refresh test models the local decision, not a production server fault injection. Full proof of lease repair requires controlled server readback and hardware testing.

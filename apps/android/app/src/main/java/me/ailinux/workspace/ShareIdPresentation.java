@@ -12,6 +12,7 @@ final class ShareIdPresentation {
     synchronized void unconfirmed(){phase=Phase.UNCONFIRMED;}
     synchronized void reset(){phase=Phase.NONE;}
     synchronized boolean pending(){return phase==Phase.GENERATING||phase==Phase.CHECKING;}
+    static long remainingSeconds(long deadline,long now){return deadline<=0?-1:Math.max(0,(deadline-now+999L)/1000L);}
     private boolean expired(long deadline,long now){return deadline>0&&now>=deadline;}
     synchronized String visible(String candidate,long deadline,long now){
         return phase==Phase.READY&&!expired(deadline,now)&&candidate!=null?candidate:"";

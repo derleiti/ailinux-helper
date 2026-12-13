@@ -58,7 +58,7 @@ final class StateStore {
     boolean pairGenerationPending() { return shareId.pending(); }
     long pairRemainingSeconds() {
         long deadline=prefs.getLong("pair_deadline_ms",0);
-        return deadline<=0?-1:Math.max(0,(deadline-System.currentTimeMillis())/1000L);
+        return ShareIdPresentation.remainingSeconds(deadline,System.currentTimeMillis());
     }
     String pairStatusLabel() {
         String[] snapshot=credentials.pairingSnapshot();
