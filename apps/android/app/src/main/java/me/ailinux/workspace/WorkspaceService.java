@@ -21,6 +21,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
     private ScreenCapture screenCapture;
     private StateStore state;
     private PowerManager.WakeLock wakeLock;
+    private int foregroundTypes = -1;
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
 
@@ -30,10 +31,16 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         currentStatus="Starting Helper…";
         createChannel();
         state=new StateStore(this);
+        BugReporter.log("workspace_service_created","executor_wanted="+state.executorWanted()
+                +" display_wanted="+state.screenObserveWanted());
         screenCapture=new ScreenCapture(this,()->new Handler(Looper.getMainLooper()).post(()->{
             // The callback can be queued while a newer local projection starts.
-            if(screenCapture!=null&&screenCapture.isReady())return;
+            if(activeCapture!=screenCapture || (screenCapture!=null&&screenCapture.isReady()))return;
             state.setScreenObserve(false);
+            PowerManager power=getSystemService(PowerManager.class);
+            KeyguardManager keyguard=getSystemService(KeyguardManager.class);
+            BugReporter.log("capture_os_revoked","interactive="+(power!=null&&power.isInteractive())
+                    +" locked="+(keyguard!=null&&(keyguard.isKeyguardLocked()||keyguard.isDeviceLocked())));
             if(client!=null)client.refreshShare();
             updateForeground("Display permission needs renewal",false);
             onState("Display observation stopped by Android · restore vision when ready");
@@ -42,6 +49,10 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
             }
+        }),()->new Handler(Looper.getMainLooper()).post(()->{
+            if(activeCapture!=screenCapture||!screenCapture.isReady())return;
+            if(client!=null)client.refreshShare();
+            onState(screenCapture.captureLabel());
         }));
         activeCapture=screenCapture;
         client=new ProtocolClient(this,this,screenCapture);
@@ -129,6 +140,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         }
 
         if(ACTION_DISABLE_SCREEN.equals(action)){
+            state.setScreenObserveWanted(false);
             state.setScreenActivationPending(false);
             state.setScreenObserve(false);
             screenCapture.stop();
@@ -171,6 +183,8 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
     }
 
     @Override public void onDestroy(){
+        BugReporter.log("workspace_service_destroyed","capture_ready="+(screenCapture!=null&&screenCapture.isReady())
+                +" executor_wanted="+(state!=null&&state.executorWanted()));
         active=false;
         currentStatus="";
         activeCapture=null;
@@ -185,6 +199,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
     static boolean isActive(){return active;}
     static String currentStatus(){return active?currentStatus:"";}
     static boolean isVisionActive(){ScreenCapture capture=activeCapture;return active&&capture!=null&&capture.isVisionActive();}
+    static String captureLabel(){ScreenCapture capture=activeCapture;return capture==null?"Display not authorized":capture.captureLabel();}
     static void scheduleRecoveryAlarm(Context context,long delayMs){
         AlarmManager alarms=(AlarmManager)context.getSystemService(Context.ALARM_SERVICE);
         if(alarms==null)return;
@@ -203,7 +218,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
     }
 
     @Override public IBinder onBind(Intent intent){return null;}
-    @Override public void onState(String value){currentStatus=value;BugReporter.log("workspace_state",value);getSystemService(NotificationManager.class).notify(8606,notification(value));sendBroadcast(new Intent("me.ailinux.workspace.STATE").setPackage(getPackageName()).putExtra("state",value));}
+    @Override public void onState(String value){if(!active||activeCapture!=screenCapture)return;currentStatus=value;BugReporter.log("workspace_state",value);getSystemService(NotificationManager.class).notify(8606,notification(value));sendBroadcast(new Intent("me.ailinux.workspace.STATE").setPackage(getPackageName()).putExtra("state",value));}
     @Override public void onResumeToken(String token){}
     // P0: the pairing credential must never reach the notification shade. A
     // notification is mirrored to the lock screen, Notification History and
@@ -211,6 +226,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
     // device could claim the workspace. The state broadcast is only a wakeup;
     // the UI reads the acknowledged ID from the encrypted local store.
     @Override public void onPairCode(String code){
+        if(!active||activeCapture!=screenCapture)return;
         sendBroadcast(new Intent("me.ailinux.workspace.STATE").setPackage(getPackageName()));
         boolean ready=code!=null&&!code.trim().isEmpty();
         getSystemService(NotificationManager.class).notify(8606,notification(ready?"Share ID ready · open the app":"Waiting for AI claim"));
@@ -218,13 +234,18 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
 
     private void updateForeground(String text,boolean mediaProjection){
         Notification n=notification(text);
-        if(mediaProjection&&Build.VERSION.SDK_INT>=29){
-            int types=ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
-            if(Build.VERSION.SDK_INT>=34)types|=ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
-            startForeground(8606,n,types);
-        }else if(Build.VERSION.SDK_INT>=34){
-            startForeground(8606,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        }else startForeground(8606,n);
+        int types=0;
+        if(Build.VERSION.SDK_INT>=29&&mediaProjection)types|=ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+        if(Build.VERSION.SDK_INT>=34)types|=ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+        // Notification-only updates must not re-promote the already-running capture service.
+        if(foregroundTypes==types){
+            getSystemService(NotificationManager.class).notify(8606,n);
+            return;
+        }
+        if(Build.VERSION.SDK_INT>=29)startForeground(8606,n,types);
+        else startForeground(8606,n);
+        foregroundTypes=types;
+        BugReporter.log("workspace_foreground_types","types="+types);
     }
 
     private void acquireWakeLock(){
@@ -250,12 +271,19 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         PendingIntent ri=PendingIntent.getService(this,2,reconnect,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         Intent stop=new Intent(this,WorkspaceService.class).setAction(ACTION_STOP);
         PendingIntent si=PendingIntent.getService(this,1,stop,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-        NotificationCompat.Builder builder=new NotificationCompat.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle("AILinux Helper · Workspace").setContentText(text).setStyle(new NotificationCompat.BigTextStyle().bigText(text)).setCategory(NotificationCompat.CATEGORY_SERVICE).setOnlyAlertOnce(true).setOngoing(true).setContentIntent(pi).addAction(0,"Open",pi);
+        boolean displayAuthorized=screenCapture!=null&&screenCapture.isReady();
+        String notificationText=displayAuthorized?text+"\n"+screenCapture.captureLabel():text;
+        NotificationCompat.Builder builder=new NotificationCompat.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle("AILinux Helper · Workspace").setContentText(notificationText).setStyle(new NotificationCompat.BigTextStyle().bigText(notificationText)).setCategory(NotificationCompat.CATEGORY_SERVICE).setOnlyAlertOnce(true).setOngoing(true).setContentIntent(pi);
+        if(displayAuthorized){
+            Intent stopDisplay=new Intent(this,WorkspaceService.class).setAction(ACTION_DISABLE_SCREEN);
+            PendingIntent di=PendingIntent.getService(this,5,stopDisplay,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+            builder.addAction(0,"STOP DISPLAY",di);
+        }else builder.addAction(0,"Open",pi);
         if(HelperEdition.isQuest(getPackageName())){
             Intent stopHid=new Intent(this,WorkspaceService.class).setAction(ACTION_STOP_HID);
             PendingIntent hi=PendingIntent.getService(this,4,stopHid,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
             builder.addAction(0,"STOP HID",hi);
-        }else builder.addAction(0,"Reconnect",ri);
+        }else if(!displayAuthorized)builder.addAction(0,"Reconnect",ri);
         if(state!=null&&state.screenObserveWanted()&&(screenCapture==null||!screenCapture.isReady())){
             Intent restore=new Intent(launcherIntent()).putExtra(MainActivity.EXTRA_REAUTHORIZE_SCREEN,true);
             PendingIntent vi=PendingIntent.getActivity(this,3,restore,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);

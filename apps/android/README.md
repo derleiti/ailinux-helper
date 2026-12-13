@@ -30,7 +30,17 @@ change occurred after that capture. Without it, `changed` describes the latest
 capture relative to its predecessor. `stale` indicates a frame older than one
 second; screenshot `fallback` is true only when returning a stale cached frame.
 `vision_status` includes `encode_errors` and a sanitized `last_error` type.
-Pausing preserves the cache and still allows explicitly requested screenshots.
+An explicit vision_stop pauses encoding, preserves the authorized projection and
+still allows explicitly requested screenshots. System virtual-display pauses are
+different: capture_ready stays true, system_paused becomes true, observations
+are rejected until Android resumes the same display, and HID requires new consent.
+No idle or stale-frame timeout stops or reauthorizes the projection.
+The foreground-service notification offers STOP DISPLAY independently of pairing.
+Android can permanently revoke projection (including on lock, competing capture
+or process death); only a new local OS permission dialog can restore it. The
+sanitized diagnostics distinguish capture_ended, capture_os_revoked, service
+destruction, explicit vision_stop and virtual-display pause/resume. Frame age
+and frame-delivery age are separate; an unchanged scene may deliver no new buffers.
 Android 14+ captured-content resize callbacks resize the virtual display and
 replace its reader; encoding uses the actual image dimensions on all versions.
 

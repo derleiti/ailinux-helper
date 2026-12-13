@@ -691,3 +691,21 @@ test('Android recovery retries existing encrypted material without silently mint
   assert.match(service, /if\(!state\.screenObserveWanted\(\)\)\{\s*state\.setScreenActivationPending\(false\);/);
   assert.match(service, /state\.setScreenActivationPending\(false\);\s*if\(state\.executorWanted\(\)\)\{\s*onState\("Display ready locally · updating existing share"\);\s*client\.startOrRefresh\(\);/);
 });
+
+test('native projection lifetime is independent of idle frames and workspace transport', () => {
+  const root = path.join(__dirname, '../../android/app/src/main/java/me/ailinux/workspace');
+  const capture = fs.readFileSync(path.join(root, 'ScreenCapture.java'), 'utf8');
+  const service = fs.readFileSync(path.join(root, 'WorkspaceService.java'), 'utf8');
+  const protocol = fs.readFileSync(path.join(root, 'ProtocolClient.java'), 'utf8');
+  assert.match(capture, /new VirtualDisplay\.Callback\(\)/);
+  assert.match(capture, /continuity\.pause\(\)/);
+  assert.match(capture, /continuity\.resume\(\)/);
+  assert.match(capture, /stopLocked\("system_virtual_display_stop"\)/);
+  assert.match(capture, /QuestShizukuSupport\.setHidTransportReady\(false\)/);
+  assert.match(service, /if\(foregroundTypes==types\)\{\s*getSystemService\(NotificationManager.class\)\.notify/);
+  assert.match(service, /if\(ACTION_DISABLE_SCREEN.equals\(action\)\)\{\s*state\.setScreenObserveWanted\(false\)/);
+  assert.match(service, /STOP DISPLAY/);
+  const closeTransport = protocol.slice(protocol.indexOf('private void closeTransport('), protocol.indexOf('synchronized void stop(boolean'));
+  assert.ok(closeTransport.length > 0);
+  assert.doesNotMatch(closeTransport, /screenCapture\.(stop|shutdown)\(/);
+});

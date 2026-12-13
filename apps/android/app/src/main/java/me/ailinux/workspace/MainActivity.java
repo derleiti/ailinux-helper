@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
         lastTransportState="Connecting existing share…";status.setText(lastTransportState);
     }
     private void refresh(){Uri tree=state.tree();folder.setText(tree==null?"No folder shared":"Workspace: "+tree);String savedPair=state.visiblePairCode();showPairCode(savedPair,true);updatingUi=true;write.setChecked("write".equals(state.mode()));if(screenObserve!=null)screenObserve.setChecked(state.screenObserve()||screenPermissionPending||state.screenActivationPending());
-        if(visionStatus!=null)visionStatus.setText(state.screenObserve()?"Vision authorized and active"
+        if(visionStatus!=null)visionStatus.setText(state.screenObserve()?WorkspaceService.captureLabel()
                 :state.screenActivationPending()?"Starting user-approved display observation"
                 :screenPermissionPending?"Waiting for Android display permission"
                 :state.screenObserveWanted()?"Vision needs system reauthorization · select the checkbox to restore"

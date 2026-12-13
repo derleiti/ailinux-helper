@@ -243,7 +243,7 @@ public final class TVMainActivity extends Activity {
                     : "1 · Enable remote device control");
         }
         if (visionButton != null) {
-            if (state.screenObserve()) visionButton.setText("2 · Display / Live Vision: ACTIVE");
+            if (state.screenObserve()) visionButton.setText("2 · " + WorkspaceService.captureLabel());
             else if (state.screenObserveWanted()) visionButton.setText("2 · Display / Live Vision: REAUTHORIZE");
             else visionButton.setText("2 · Enable display / Live Vision");
         }
