@@ -30,8 +30,8 @@ android {
         applicationId 'me.ailinux.workspace.tv'
         minSdk 26
         targetSdk 35
-        versionCode 56
-        versionName '2.91.0-tv-rc.8'
+        versionCode 57
+        versionName '2.90.45'
     }
 
     buildTypes {

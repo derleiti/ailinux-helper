@@ -103,6 +103,7 @@ final class QuestAppRuntime {
 
     static JSONObject runtimeInfo(Context context, boolean inputReady, boolean remoteCompute) throws Exception {
         PackageManager pm = context.getPackageManager();
+        Activity activeActivity=foreground.get();
         return new JSONObject()
                 .put("android_api", Build.VERSION.SDK_INT)
                 .put("controller_feature", pm.hasSystemFeature("metavr.hardware.controllers"))
@@ -116,9 +117,9 @@ final class QuestAppRuntime {
                 .put("shizuku", QuestShizukuSupport.status())
                 .put("app_launch_granted", isGranted(context))
                 .put("app_launch_requires_focused_helper", true)
-                .put("helper_resumed", foreground.get() != null)
-                .put("helper_top_resumed", foreground.get() != null && topResumed.get() == foreground.get())
-                .put("helper_window_focused", foreground.get() != null && windowFocused.get() == foreground.get())
+                .put("helper_resumed", activeActivity != null)
+                .put("helper_top_resumed", activeActivity != null && topResumed.get() == activeActivity)
+                .put("helper_window_focused", activeActivity != null && windowFocused.get() == activeActivity)
                 .put("app_launch_panel_policy", "visible_window_focus_or_multiwindow_top_resumed")
                 .put("device_unlocked", isUnlocked(context))
                 .put("screen_interactive", isInteractive(context))

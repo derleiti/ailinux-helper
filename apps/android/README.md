@@ -150,7 +150,7 @@ References:
 - https://developers.meta.com/vr/documentation/native/native-media-projection/
 
 
-### Quest virtual HID input (experimental, RC8)
+### Quest virtual HID input (experimental)
 
 The Quest edition integrates the MIT-licensed Shizuku API and Android's existing
 `hid` command, in a non-daemon, ADB-shell-only UserService. No second HID app
@@ -169,13 +169,16 @@ running, and explicitly authorized through its own local permission dialog.
    per axis, click/double_click at current pointer, vertical scroll (detents,
    positive down, max 12), and one key with optional Ctrl/Shift/Alt. Absolute
    coordinates, semantic targets, arbitrary text, long holds, and system
-   navigation actions are not supported. Keyboard layout remains OS-defined.
+   navigation actions are not supported. An active Quest HID session takes
+   precedence over Accessibility for input; unsupported commands fail rather
+   than falling back to another authorization path. Keyboard layout remains OS-defined.
    Use Live Vision to verify each input; successful submission does not prove
    that the intended VR surface reacted.
 5. The separate process-local HID session is never persisted. RC8 has no
    fixed ten-minute deadline: consent lasts while the same acknowledged
    Helper connection remains active, the device stays unlocked, and display
-   and Shizuku authorization remain valid. Stop it in the Helper or with
+   and Shizuku authorization remain valid. Calling vision_stop revokes HID;
+   vision_start cannot restore consent, only eligibility for a new local grant. Stop it in the Helper or with
    STOP HID in the Quest Helper notification, or disconnect. Screen off/lock,
    grant revocation, transport detach/failure and Shizuku loss end consent.
    A five-second independent service watchdog removes stale HID devices;

@@ -56,7 +56,7 @@ final class QuestHidSession {
         PowerManager power = context.getSystemService(PowerManager.class);
         KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
         return QuestHidLifetime.eligible(connection.ready(), WorkspaceService.isActive(),
-                state.screenObserve(), authorizedShell(),
+                state.screenObserve() && WorkspaceService.isVisionActive(), authorizedShell(),
                 power != null && power.isInteractive(),
                 keyguard != null && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked());
     }
@@ -316,6 +316,7 @@ final class QuestHidSession {
                     throw new IllegalArgumentException("Supply relative delta_x/delta_y");
                 int dx = integer(args,"delta_x"), dy = integer(args,"delta_y");
                 QuestHidCommand.validateMove(dx,dy);
+                if(dx==0&&dy==0)throw new IllegalArgumentException("HID move requires a nonzero delta");
                 requireDispatch(s, sessionActive);
                 remote.move(dx,dy);
                 break;

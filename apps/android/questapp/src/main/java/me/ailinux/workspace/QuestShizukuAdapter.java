@@ -75,8 +75,9 @@ final class QuestShizukuAdapter implements QuestShizukuSupport.Adapter {
                 .put("binder_connected", connected).put("permission_granted", allowed)
                 .put("service_uid", uid).put("shell_authorized", connected && allowed && uid == 2000)
                 .put("hid_input_ready", input.ready()).put("hid_session", input.status());
-        if (connected && allowed && uid == 2000 && !lastProbe.isEmpty())
-            out.put("last_local_probe", new JSONObject(lastProbe));
+        String probeSnapshot=lastProbe;
+        if (connected && allowed && uid == 2000 && !probeSnapshot.isEmpty())
+            out.put("last_local_probe", new JSONObject(probeSnapshot));
         return out;
     }
 
@@ -88,6 +89,11 @@ final class QuestShizukuAdapter implements QuestShizukuSupport.Adapter {
             if (!info.optBoolean("permission_granted")) return "Authorize the Helper in Shizuku first.";
             if (!info.optBoolean("shell_authorized")) return "Only ADB shell identity is supported.";
             JSONObject probe = info.optJSONObject("last_local_probe");
+            if(probe!=null){
+                String status=probe.optString("status","");
+                if("unsupported_service_identity".equals(status))return "HID diagnostic: unsupported service identity.";
+                if("diagnostic_failed".equals(status))return "HID diagnostic failed; retry the local diagnostic.";
+            }
             return probe == null ? "Shizuku authorized. Run the local HID diagnostic."
                     : "Shizuku authorized. UHID: " + probe.optString("uhid_access", "unknown")
                     + " / uinput: " + probe.optString("uinput_access", "unknown")

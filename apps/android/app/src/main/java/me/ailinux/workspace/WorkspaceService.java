@@ -15,6 +15,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
     private static final int RECOVERY_REQUEST=8607;
     private static final long RECOVERY_INTERVAL_MS=10*60*1000L;
     private static volatile boolean active=false;
+    private static volatile ScreenCapture activeCapture;
     private ProtocolClient client;
     private ScreenCapture screenCapture;
     private StateStore state;
@@ -35,6 +36,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
             updateForeground("Display permission needs renewal",false);
             onState("Display observation stopped by Android · restore vision when ready");
         }));
+        activeCapture=screenCapture;
         client=new ProtocolClient(this,this,screenCapture);
         connectivityManager=getSystemService(ConnectivityManager.class);
         if(connectivityManager!=null){
@@ -149,6 +151,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
 
     @Override public void onDestroy(){
         active=false;
+        activeCapture=null;
         if(state!=null&&state.executorWanted())scheduleRecoveryAlarm(this,5000L);
         if(connectivityManager!=null&&networkCallback!=null){try{connectivityManager.unregisterNetworkCallback(networkCallback);}catch(Exception ignored){}}
         if(client!=null)client.stop(false);
@@ -158,6 +161,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         super.onDestroy();
     }
     static boolean isActive(){return active;}
+    static boolean isVisionActive(){ScreenCapture capture=activeCapture;return active&&capture!=null&&capture.isVisionActive();}
     static void scheduleRecoveryAlarm(Context context,long delayMs){
         AlarmManager alarms=(AlarmManager)context.getSystemService(Context.ALARM_SERVICE);
         if(alarms==null)return;
