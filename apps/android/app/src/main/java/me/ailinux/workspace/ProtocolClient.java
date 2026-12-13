@@ -113,7 +113,17 @@ final class ProtocolClient extends WebSocketListener {
         if(revoke)QuestAppRuntime.revoke();
         closeTransport(revoke);
         if(revoke){handoffCode="";state.clearCredentials();listener.onPairCode("");}
+        else if(state.pairGenerationPending())state.markPairUnconfirmed();
         listener.onState("Disconnected");
+    }
+
+    synchronized boolean cancelPendingPairing(){
+        if(!state.pairGenerationPending())return false;
+        // A local cancellation fences outstanding callbacks and preserves any
+        // saved credential and MediaProjection. It cannot revoke a ready lease.
+        stop(false);
+        state.markPairUnconfirmed();
+        return true;
     }
 
     synchronized void startNewPairing(){
@@ -199,10 +209,10 @@ final class ProtocolClient extends WebSocketListener {
         if(!handoffCode.isEmpty()){openSocket("handoff_code",handoffCode,false);return;}
         String pair=state.pairCode();
         String resume=state.resumeToken();
+        if(!pair.isEmpty())state.markPairChecking();
         if(!resume.isEmpty()){
             requestResumeTicket(attempt,resume,pair);
         }else if(!pair.isEmpty()){
-            state.markPairChecking();
             requestSocketTicket(attempt,pair);
         }else if(state.hasStoredCredentials()){
             scheduleReconnect("Saved credential temporarily unavailable");
@@ -210,6 +220,7 @@ final class ProtocolClient extends WebSocketListener {
             createPairTicket(attempt);
         }else{
             connecting.set(false);stopped.set(true);
+            if(state.pairGenerationPending())state.markPairUnconfirmed();
             listener.onState("Settings saved · tap Generate new Share ID to pair");
         }
     }

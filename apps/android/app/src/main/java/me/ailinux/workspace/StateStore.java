@@ -36,7 +36,7 @@ final class StateStore {
         if (next.equals(pairCode())) return;
         credentials.replace("pair_code", next, next.isEmpty() ? null : "resume_token");
         prefs.edit().remove("pair_deadline_ms").apply();
-        shareId.checking();
+        shareId.saved(android.os.SystemClock.elapsedRealtime());
     }
     String pairCode() { return credentials.get("pair_code"); }
     void clearPairCode() { credentials.remove("pair_code"); }
@@ -49,13 +49,14 @@ final class StateStore {
         long ttl=Math.max(0,Math.min(900L,ttlSeconds));
         prefs.edit().putLong("pair_deadline_ms",System.currentTimeMillis()+ttl*1000L).apply();
     }
-    void markPairGenerating() { shareId.generating(); }
-    void markPairChecking() { if(!pairCode().isEmpty())shareId.checking(); }
+    void markPairGenerating() { shareId.generating(android.os.SystemClock.elapsedRealtime()); }
+    void markPairChecking() { if(!pairCode().isEmpty())shareId.checking(android.os.SystemClock.elapsedRealtime()); }
     void markPairReady() { shareId.ready(); }
     void markPairConsumed() { shareId.consumed();prefs.edit().remove("pair_deadline_ms").apply(); }
     void markPairInvalid() { shareId.invalid(); }
     void markPairUnconfirmed() { shareId.unconfirmed(); }
     boolean pairGenerationPending() { return shareId.pending(); }
+    String pairProgressHint() { return shareId.progressHint(android.os.SystemClock.elapsedRealtime()); }
     long pairRemainingSeconds() {
         long deadline=prefs.getLong("pair_deadline_ms",0);
         return ShareIdPresentation.remainingSeconds(deadline,System.currentTimeMillis());

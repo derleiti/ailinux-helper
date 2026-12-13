@@ -752,3 +752,22 @@ test('lease repair and heartbeat cannot create an ID or grant disabled capture',
   assert.doesNotMatch(health,/createPairTicket|startNewPairing|requestNewId|setScreenObserve\(true\)/);
   assert.match(protocol,/private boolean displayReady\(\)\{return state\.screenObserve\(\)&&screenCapture!=null&&screenCapture\.isReady\(\);\}/);
 });
+
+test('share registration shows real progress and can cancel without stopping capture',()=>{
+  const root=path.join(__dirname,'../../android/app/src/main/java/me/ailinux/workspace');
+  const main=fs.readFileSync(path.join(root,'MainActivity.java'),'utf8');
+  const protocol=fs.readFileSync(path.join(root,'ProtocolClient.java'),'utf8');
+  const store=fs.readFileSync(path.join(root,'StateStore.java'),'utf8');
+  const service=fs.readFileSync(path.join(root,'WorkspaceService.java'),'utf8');
+  assert.match(main,/shareIdSpinner\.setIndeterminate\(true\)/);
+  assert.match(main,/generateShareId\.setEnabled\(!pending\)/);
+  assert.match(main,/reconnectShareId\.setEnabled\(!pending\)/);
+  assert.match(main,/shareIdProgress\.setText\(state\.pairProgressHint\(\)\)/);
+  assert.match(store,/shareId\.progressHint\(android\.os\.SystemClock\.elapsedRealtime\(\)\)/);
+  const cancel=protocol.slice(protocol.indexOf('synchronized boolean cancelPendingPairing'),protocol.indexOf('synchronized void startNewPairing'));
+  assert.ok(cancel.length>0);
+  assert.match(cancel,/if\(!state\.pairGenerationPending\(\)\)return false/);
+  assert.match(cancel,/stop\(false\)/);
+  assert.doesNotMatch(cancel,/stop\(true\)|clearCredentials|screenCapture|createPairTicket/);
+  assert.match(service,/if\(ACTION_CANCEL_PAIR\.equals\(action\)\)\{\s*if\(client\.cancelPendingPairing\(\)\)/);
+});

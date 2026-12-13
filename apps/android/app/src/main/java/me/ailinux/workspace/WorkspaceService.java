@@ -10,7 +10,7 @@ import android.os.*;
 import androidx.core.app.NotificationCompat;
 
 public class WorkspaceService extends Service implements ProtocolClient.Listener {
-    public static final String ACTION_START="me.ailinux.workspace.START",ACTION_RECONNECT="me.ailinux.workspace.RECONNECT",ACTION_REFRESH_SHARE="me.ailinux.workspace.REFRESH_SHARE",ACTION_NEW_PAIR="me.ailinux.workspace.NEW_PAIR",ACTION_ENABLE_SCREEN="me.ailinux.workspace.ENABLE_SCREEN",ACTION_DISABLE_SCREEN="me.ailinux.workspace.DISABLE_SCREEN",ACTION_STOP="me.ailinux.workspace.STOP",ACTION_STOP_HID="me.ailinux.workspace.STOP_HID",EXTRA_HANDOFF="handoff_code",EXTRA_CAPTURE_RESULT="capture_result",EXTRA_CAPTURE_DATA="capture_data";
+    public static final String ACTION_START="me.ailinux.workspace.START",ACTION_RECONNECT="me.ailinux.workspace.RECONNECT",ACTION_REFRESH_SHARE="me.ailinux.workspace.REFRESH_SHARE",ACTION_NEW_PAIR="me.ailinux.workspace.NEW_PAIR",ACTION_CANCEL_PAIR="me.ailinux.workspace.CANCEL_PAIR",ACTION_ENABLE_SCREEN="me.ailinux.workspace.ENABLE_SCREEN",ACTION_DISABLE_SCREEN="me.ailinux.workspace.DISABLE_SCREEN",ACTION_STOP="me.ailinux.workspace.STOP",ACTION_STOP_HID="me.ailinux.workspace.STOP_HID",EXTRA_HANDOFF="handoff_code",EXTRA_CAPTURE_RESULT="capture_result",EXTRA_CAPTURE_DATA="capture_data";
     private static final String CHANNEL="workspace_executor";
     private static final int RECOVERY_REQUEST=8607;
     private static final long RECOVERY_INTERVAL_MS=10*60*1000L;
@@ -152,6 +152,15 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
 
         if(ACTION_REFRESH_SHARE.equals(action)){
             client.refreshShare();
+            return keepOrStop(startId);
+        }
+
+        if(ACTION_CANCEL_PAIR.equals(action)){
+            if(client.cancelPendingPairing()){
+                state.setExecutorWanted(false);
+                cancelRecoveryAlarm(this);
+                onState("Share ID registration cancelled · settings and display retained");
+            }
             return keepOrStop(startId);
         }
 

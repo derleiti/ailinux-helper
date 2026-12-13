@@ -276,3 +276,7 @@ The local health log records frame age, advertised capabilities and acknowledged
 #### QR dependency and validation
 
 ZXing Core 3.5.3 is pinned, Apache-2.0, and has no additional runtime dependencies in its Maven POM. License and notices are packaged in all three native APKs. `ShareQr` only accepts in-memory text and produces a bitmap; no network or remote QR service is used. Unit tests round-trip a noncredential fixture. The periodic refresh test models the local decision, not a production server fault injection. Full proof of lease repair requires controlled server readback and hardware testing.
+
+#### Share ID registration progress
+
+The phone, Quest and TV display an indeterminate spinner and actual elapsed monotonic time while registration is pending. Generate and Reconnect are disabled until the current attempt reaches a terminal state. The user can cancel an in-flight registration without stopping MediaProjection or deleting saved credentials; explicit Reconnect retries saved credentials. No fixed timeout or success estimate is shown, and the pairing ticket remains one-time and server-confirmed. The cancellation action ignores an already-ready lease.
