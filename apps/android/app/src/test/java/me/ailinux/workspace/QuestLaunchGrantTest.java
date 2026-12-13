@@ -41,4 +41,34 @@ public class QuestLaunchGrantTest {
         grant.set(true);
         assertFalse(grant.matches(accepted));
     }
+    @Test public void generatingShareKeepsSelectionButInvalidatesOldRequests() {
+        QuestLaunchGrant grant = new QuestLaunchGrant();
+        grant.set(true);
+        long old = grant.snapshot();
+        grant.rotatePairing(() -> {
+            assertFalse(grant.isGranted());
+            assertFalse(grant.matches(old));
+            grant.revoke(); // same teardown as a normal disconnect
+        });
+        assertTrue(grant.isGranted());
+        assertFalse(grant.matches(old));
+        assertTrue(grant.matches(grant.snapshot()));
+    }
+
+    @Test public void generatingShareNeverEnablesAnUncheckedGrant() {
+        QuestLaunchGrant grant = new QuestLaunchGrant();
+        grant.rotatePairing(grant::revoke);
+        assertFalse(grant.isGranted());
+    }
+
+    @Test public void failedPairingTeardownStaysDenied() {
+        QuestLaunchGrant grant = new QuestLaunchGrant();
+        grant.set(true);
+        try {
+            grant.rotatePairing(() -> { throw new IllegalStateException("teardown failed"); });
+            fail("expected teardown failure");
+        } catch (IllegalStateException expected) {
+            assertFalse(grant.isGranted());
+        }
+    }
 }

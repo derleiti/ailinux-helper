@@ -60,7 +60,9 @@ independently authorized development connection.
 
 The Quest edition can share a separate, process-local app-list/launch grant.
 Enable **Allow remote Quest app listing and launch** in the Helper after
-pairing; the grant is revoked on disconnect, a new pairing or process restart.
+pairing. The grant is revoked on explicit disconnect or process restart.
+Generating a new Share ID retains the locally selected checkbox but invalidates
+all old Quest launcher requests before the old connection closes.
 The existing Android Accessibility grant is still required for semantic UI
 observation, gestures, text and navigation. The app-only grant must never
 advertise computer_input or computer_observe or enable display control.

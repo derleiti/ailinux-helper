@@ -91,7 +91,7 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
             return START_STICKY;
         }
         if(ACTION_RECONNECT.equals(action)){client.stop(false);client.start();return START_STICKY;}
-        if(ACTION_NEW_PAIR.equals(action)){client.stop(true);client.start();return START_STICKY;}
+        if(ACTION_NEW_PAIR.equals(action)){client.startNewPairing();return START_STICKY;}
         String handoff=intent==null?null:intent.getStringExtra(EXTRA_HANDOFF);
         if(handoff!=null&&!handoff.isEmpty())client.setHandoffCode(handoff);
         client.start();

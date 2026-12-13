@@ -43,6 +43,8 @@ final class QuestAppRuntime {
 
     static void revoke() { grant.revoke(); }
 
+    static void rotatePairing(Runnable closeOldPairing) { grant.rotatePairing(closeOldPairing); }
+
     static long captureGrant(Context context) {
         return HelperEdition.isQuest(context.getPackageName()) ? grant.snapshotIfGranted() : -1L;
     }

@@ -17,6 +17,19 @@ final class QuestLaunchGrant {
         granted = false;
     }
 
+    /**
+     * A local Generate Share ID action deliberately carries the selected grant
+     * to a new pairing. The old generation is invalidated before the old
+     * transport is closed; the selection is restored only after successful
+     * synchronous teardown. Explicit disconnect still uses revoke().
+     */
+    synchronized void rotatePairing(Runnable closeOldPairing) {
+        boolean selected = granted;
+        revoke();
+        closeOldPairing.run();
+        set(selected);
+    }
+
     synchronized boolean isGranted() { return granted; }
 
     synchronized long snapshot() {

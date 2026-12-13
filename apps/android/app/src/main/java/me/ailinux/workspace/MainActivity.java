@@ -69,7 +69,7 @@ public class MainActivity extends Activity {
     private boolean batteryExempt(){if(Build.VERSION.SDK_INT<23)return true;PowerManager pm=getSystemService(PowerManager.class);return pm!=null&&pm.isIgnoringBatteryOptimizations(getPackageName());}
     private boolean requestBatteryExemption(){if(Build.VERSION.SDK_INT<23){status.setText("Battery optimization restrictions do not apply on this Android version.");return true;}if(batteryExempt()){status.setText("Persistent background connection is already allowed by Android.");return true;}try{startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:"+getPackageName())));status.setText("Confirm persistent background operation in the Android system dialog.");return true;}catch(Exception e){try{startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));status.setText("Select AILinux Helper and allow unrestricted background operation.");return true;}catch(Exception ignored){status.setText("Open Android Settings → Apps → AILinux Helper → Battery → Unrestricted.");return false;}}}
     private void beginFreshPairing(){
-        // Pairing without grants is allowed; the session starts with zero device permissions.
+        // Keep locally selected grants for the new share; old queued Quest requests are invalidated.
         state.setMode(write.isChecked()?"write":"read_only");
         state.clearCredentials();
         showPairCode("",true);
