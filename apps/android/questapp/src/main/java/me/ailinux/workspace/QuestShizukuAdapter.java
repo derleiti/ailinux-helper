@@ -36,6 +36,8 @@ final class QuestShizukuAdapter implements QuestShizukuSupport.Adapter {
     @Override public boolean hidReady() { return input.ready(); }
     @Override public long captureHidGrant() { return input.capture(); }
     @Override public void setHidTransportReady(boolean ready) { input.setTransportReady(ready); }
+    @Override public void stopHid() { input.stopByUser(); }
+    @Override public void noteTransportInbound() { input.noteTransportInbound(); }
     @Override public JSONObject executeHid(JSONObject args, long grant, java.util.function.BooleanSupplier active) throws Exception {
         return input.execute(args, grant, active);
     }

@@ -33,7 +33,7 @@ final class QuestHidSession {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile Session current;
-    private volatile boolean transportReady;
+    private final QuestHidLifetime.Connection connection = new QuestHidLifetime.Connection(SystemClock::elapsedRealtime);
     private volatile String detail = "Virtual HID disabled.";
     private long generation;
 
@@ -52,21 +52,26 @@ final class QuestHidSession {
     }
 
     private boolean eligible() {
-        if (!transportReady || !WorkspaceService.isActive() || !state.screenObserve()
-                || !authorizedShell()) return false;
+        if (!connection.ready() || !WorkspaceService.isActive() || !state.screenObserve()) return false;
         PowerManager power = context.getSystemService(PowerManager.class);
         KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
-        return power != null && power.isInteractive() && keyguard != null
-                && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked();
+        return QuestHidLifetime.eligible(connection.ready(), WorkspaceService.isActive(),
+                state.screenObserve(), authorizedShell(),
+                power != null && power.isInteractive(),
+                keyguard != null && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked());
     }
 
-    void setTransportReady(boolean value) {
-        transportReady = value;
+    synchronized void setTransportReady(boolean value) {
+        connection.setReady(value);
         if (!value) revoke("AI connection stopped; virtual HID disabled.");
     }
 
+    void noteTransportInbound() { connection.noteInbound(); }
+
+    void stopByUser() { revoke("Virtual HID stopped by user."); }
+
     private boolean valid(Session s) {
-        return s != null && current == s && SystemClock.elapsedRealtime() < s.deadline
+        return s != null && current == s && connection.matches(s.connectionEpoch)
                 && eligible();
     }
 
@@ -80,15 +85,16 @@ final class QuestHidSession {
         return s != null && ready() && current == s ? s.generation : -1;
     }
 
-    private synchronized Session allocate() {
-        if (current != null || !eligible()) return null;
-        Session s = new Session(++generation);
+    private synchronized Session allocate(long consentEpoch) {
+        if (current != null || !connection.matches(consentEpoch) || !eligible()) return null;
+        Session s = new Session(++generation, consentEpoch);
         current = s;
         detail = "Registering temporary virtual mouse and keyboard…";
         return s;
     }
 
     synchronized void revoke(String reason) {
+        connection.invalidateConsent();
         Session s = current;
         if (s == null) return;
         current = null;
@@ -106,11 +112,13 @@ final class QuestHidSession {
         boolean active = ready();
         return new JSONObject().put("hid_input_ready", active)
                 .put("session_active", active)
-                .put("transport_ready", transportReady)
+                .put("transport_ready", connection.ready())
                 .put("requires_live_vision", true)
                 .put("local_opt_in_required", true)
-                .put("session_remaining_ms", active && s != null
-                        ? Math.max(0, s.deadline - SystemClock.elapsedRealtime()) : 0)
+                .put("session_lifetime", "while_connected")
+                .put("session_remaining_ms", active ? JSONObject.NULL : 0)
+                .put("session_elapsed_ms", active && s != null
+                        ? Math.max(0, SystemClock.elapsedRealtime() - s.startedAt) : 0)
                 .put("pointer_mode", "relative")
                 .put("supported_actions", new JSONArray().put("move").put("click")
                         .put("double_click").put("scroll").put("key"))
@@ -122,7 +130,7 @@ final class QuestHidSession {
         TextView label = new TextView(activity);
         label.setText(detail);
         Button start = new Button(activity);
-        start.setText("Start Virtual HID Control (10 min)");
+        start.setText("Allow HID control while connected");
         Button stop = new Button(activity);
         stop.setText("STOP Virtual HID Control");
         Runnable update = new Runnable() {
@@ -130,7 +138,7 @@ final class QuestHidSession {
                 if (!label.isAttachedToWindow()) return;
                 Session s = current;
                 label.setText(s == null ? detail + "\nRequires Shizuku authorization, Live Vision and a connected AI."
-                        : ready() ? "Virtual mouse and keyboard active. Stop here or disconnect the Helper."
+                        : ready() ? "Virtual HID active while connected. Stop here or in the Helper notification."
                         : detail);
                 start.setEnabled(s == null && eligible());
                 stop.setEnabled(s != null);
@@ -143,16 +151,18 @@ final class QuestHidSession {
         });
         start.setOnClickListener(v -> {
             if (!eligible() || current != null) return;
+            final long consentEpoch = connection.snapshot();
             new AlertDialog.Builder(activity)
                     .setTitle("Allow the connected AI to use virtual input?")
-                    .setMessage("The paired AI can move a real system mouse pointer, click, scroll and press keyboard keys across visible Quest apps for up to 10 minutes. Live Vision must stay enabled. Stop the session here or disconnect the Helper. Shizuku permission is separate. Do not start during sensitive tasks.")
+                    .setMessage("The currently paired AI can move a system mouse pointer, click, scroll and press keys while this connection remains active, without a fixed countdown. Live Vision must remain authorized. Locking the headset, losing the connection, revoking Shizuku or stopping HID ends this permission. Stop here or in the Helper notification. A new connection requires new local approval.")
                     .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Allow for 10 minutes", (d, w) -> {
-                        Session s = allocate();
+                    .setPositiveButton("Allow while connected", (d, w) -> {
+                        Session s = allocate(consentEpoch);
                         if (s != null) s.bind();
+                        else if (current == null) detail = "Connection or local permission changed; authorize again.";
                     }).show();
         });
-        stop.setOnClickListener(v -> revoke("Virtual HID stopped by user."));
+        stop.setOnClickListener(v -> stopByUser());
         layout.addView(label);
         layout.addView(start);
         layout.addView(stop);
@@ -161,10 +171,11 @@ final class QuestHidSession {
     private final class Session implements ServiceConnection {
         final long generation;
         final String nonce = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-        final long deadline = SystemClock.elapsedRealtime() + QuestHidInputService.SESSION_MS;
+        final long connectionEpoch;
+        final long startedAt = SystemClock.elapsedRealtime();
         final Shizuku.UserServiceArgs args = new Shizuku.UserServiceArgs(
                 new ComponentName(context.getPackageName(), QuestHidInputService.class.getName()))
-                .daemon(false).tag("quest-hid-" + nonce).version(1)
+                .daemon(false).tag("quest-hid-" + nonce).version(2)
                 .processNameSuffix("quest_hid_input");
         volatile IQuestHidInput remote;
         volatile IBinder binder;
@@ -196,7 +207,10 @@ final class QuestHidSession {
             }
         };
 
-        Session(long generation) { this.generation = generation; }
+        Session(long generation, long connectionEpoch) {
+            this.generation = generation;
+            this.connectionEpoch = connectionEpoch;
+        }
 
         void bind() {
             main.postDelayed(timeout, 10_000);

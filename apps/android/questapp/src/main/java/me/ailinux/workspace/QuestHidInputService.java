@@ -15,10 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Non-daemon Shizuku UserService. Only the owning app can send typed input. */
 public final class QuestHidInputService extends IQuestHidInput.Stub {
-    static final long SESSION_MS = 10 * 60_000L;
     static final String MOUSE_PREFIX = "AILinux HID Mouse ";
     static final String KEYBOARD_PREFIX = "AILinux HID Keyboard ";
-    private static final long HEARTBEAT_MS = 5000L;
     private static final int MOUSE = 1, KEYBOARD = 2;
 
     private static final int[] MOUSE_DESCRIPTOR = {
@@ -37,7 +35,7 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
 
     private final int ownerUid;
     private volatile java.lang.Process child;
-    private volatile long expiresAt, lastHeartbeat;
+    private final QuestHidLifetime.Heartbeat heartbeatLease = new QuestHidLifetime.Heartbeat(SystemClock::elapsedRealtime);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final long createdAt = SystemClock.elapsedRealtime();
     private long lastAction;
@@ -75,9 +73,7 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
             java.lang.Process p = new ProcessBuilder("/system/bin/hid", "-")
                     .redirectErrorStream(true).start();
             pipe = p.getOutputStream();
-            long now = SystemClock.elapsedRealtime();
-            expiresAt = now + SESSION_MS;
-            lastHeartbeat = now;
+            heartbeatLease.start();
             child = p;
             Thread drain = new Thread(() -> {
                 byte[] buffer = new byte[1024];
@@ -97,16 +93,15 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
 
     private boolean live() {
         java.lang.Process p = child;
-        long now = SystemClock.elapsedRealtime();
-        return !closed.get() && p != null && p.isAlive() && now < expiresAt
-                && now - lastHeartbeat < HEARTBEAT_MS;
+        return !closed.get() && p != null && p.isAlive()
+                && heartbeatLease.alive();
     }
 
     @Override public boolean heartbeat() {
         requireOwner();
-        if (!live()) return false;
-        lastHeartbeat = SystemClock.elapsedRealtime();
-        return true;
+        java.lang.Process p = child;
+        return !closed.get() && p != null && p.isAlive()
+                && heartbeatLease.renew();
     }
 
     private void register(int id, String name, int[] descriptor) throws Exception {
@@ -122,7 +117,7 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
     }
 
     private void send(JSONObject command) throws Exception {
-        if (!live()) throw new IllegalStateException("HID session expired");
+        if (!live()) throw new IllegalStateException("HID heartbeat or service inactive");
         pipe.write((command.toString() + "\n").getBytes(StandardCharsets.UTF_8));
         pipe.flush();
     }
@@ -198,6 +193,7 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
 
     private void terminate() {
         if (!closed.compareAndSet(false,true)) return;
+        heartbeatLease.stop();
         java.lang.Process p = child;
         if (p != null) {
             // Closing stdin / terminating hid unregisters its devices and releases input.

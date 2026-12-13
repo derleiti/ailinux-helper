@@ -13,6 +13,8 @@ final class QuestShizukuSupport {
         boolean hidReady();
         long captureHidGrant();
         void setHidTransportReady(boolean ready);
+        void stopHid();
+        void noteTransportInbound();
         JSONObject executeHid(JSONObject args, long grant, BooleanSupplier active) throws Exception;
     }
 
@@ -41,6 +43,16 @@ final class QuestShizukuSupport {
     static void setHidTransportReady(boolean ready) {
         Adapter current = adapter;
         if (current != null) current.setHidTransportReady(ready);
+    }
+
+    static void noteTransportInbound() {
+        Adapter current = adapter;
+        if (current != null) current.noteTransportInbound();
+    }
+
+    static void stopHid() {
+        Adapter current = adapter;
+        if (current != null) current.stopHid();
     }
 
     static JSONObject executeHid(JSONObject args, long grant, BooleanSupplier active) throws Exception {

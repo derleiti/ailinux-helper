@@ -150,7 +150,7 @@ References:
 - https://developers.meta.com/vr/documentation/native/native-media-projection/
 
 
-### Quest virtual HID input (experimental, RC6)
+### Quest virtual HID input (experimental, RC8)
 
 The Quest edition integrates the MIT-licensed Shizuku API and Android's existing
 `hid` command, in a non-daemon, ADB-shell-only UserService. No second HID app
@@ -160,10 +160,10 @@ running, and explicitly authorized through its own local permission dialog.
 1. Pair the Helper to the intended AI; resume the paired lease and enable Live
    Vision through the Android capture dialog.
 2. In the Quest Helper, choose "Authorize Shizuku (local permission)" and
-   "Start Virtual HID Control (10 min)", then accept the explicit local prompt.
+   "Allow HID control while connected", then accept the explicit local prompt.
 3. The app waits for both named devices in Android InputDevice before sharing
    `computer_input`. It must not advertise Accessibility observation merely
-   because HID is ready. Allow up to one heartbeat interval (10 seconds) for
+   because HID is ready. Allow up to one heartbeat interval (5 seconds) for
    the existing durable lease's capabilities to refresh.
 4. Supported actions: relative `move` with integer delta_x/delta_y up to 508
    per axis, click/double_click at current pointer, vertical scroll (detents,
@@ -172,11 +172,16 @@ running, and explicitly authorized through its own local permission dialog.
    navigation actions are not supported. Keyboard layout remains OS-defined.
    Use Live Vision to verify each input; successful submission does not prove
    that the intended VR surface reacted.
-5. The separate process-local session is never persisted. Stop it in the
-   Helper or disconnect. Revocation, screen off/lock, loss of display sharing,
-   transport detach/failure, Shizuku loss, or expiry stops the service. A
-   five-second independent service watchdog terminates stale sessions and the
-   fixed HID subprocess. No held buttons/keys across commands. Root service
+5. The separate process-local HID session is never persisted. RC8 has no
+   fixed ten-minute deadline: consent lasts while the same acknowledged
+   Helper connection remains active, the device stays unlocked, and display
+   and Shizuku authorization remain valid. Stop it in the Helper or with
+   STOP HID in the Quest Helper notification, or disconnect. Screen off/lock,
+   grant revocation, transport detach/failure and Shizuku loss end consent.
+   A five-second independent service watchdog removes stale HID devices;
+   a twenty-second server-message freshness check also fences silent
+   connections. Old consent dialogs cannot authorize a different connection.
+   A reconnection or new Share ID requires fresh local HID consent. No held buttons/keys across commands. Root service
    identity, arbitrary paths, raw report injection and remote authorization
    are rejected.
 
@@ -185,7 +190,7 @@ must be tested before treating this candidate as production-ready. Never
 grant Shizuku permission by ADB or enable HID remotely.
 
 
-### Android / TV / Quest share lifecycle (RC7)
+### Android / TV / Quest share lifecycle (RC7 and later)
 
 Settings are stored immediately. Folder, write preference, clipboard,
 resource advertisement, local accessibility permission and Quest launch

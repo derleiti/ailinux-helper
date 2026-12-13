@@ -10,7 +10,7 @@ import android.os.*;
 import androidx.core.app.NotificationCompat;
 
 public class WorkspaceService extends Service implements ProtocolClient.Listener {
-    public static final String ACTION_START="me.ailinux.workspace.START",ACTION_RECONNECT="me.ailinux.workspace.RECONNECT",ACTION_REFRESH_SHARE="me.ailinux.workspace.REFRESH_SHARE",ACTION_NEW_PAIR="me.ailinux.workspace.NEW_PAIR",ACTION_ENABLE_SCREEN="me.ailinux.workspace.ENABLE_SCREEN",ACTION_DISABLE_SCREEN="me.ailinux.workspace.DISABLE_SCREEN",ACTION_STOP="me.ailinux.workspace.STOP",EXTRA_HANDOFF="handoff_code",EXTRA_CAPTURE_RESULT="capture_result",EXTRA_CAPTURE_DATA="capture_data";
+    public static final String ACTION_START="me.ailinux.workspace.START",ACTION_RECONNECT="me.ailinux.workspace.RECONNECT",ACTION_REFRESH_SHARE="me.ailinux.workspace.REFRESH_SHARE",ACTION_NEW_PAIR="me.ailinux.workspace.NEW_PAIR",ACTION_ENABLE_SCREEN="me.ailinux.workspace.ENABLE_SCREEN",ACTION_DISABLE_SCREEN="me.ailinux.workspace.DISABLE_SCREEN",ACTION_STOP="me.ailinux.workspace.STOP",ACTION_STOP_HID="me.ailinux.workspace.STOP_HID",EXTRA_HANDOFF="handoff_code",EXTRA_CAPTURE_RESULT="capture_result",EXTRA_CAPTURE_DATA="capture_data";
     private static final String CHANNEL="workspace_executor";
     private static final int RECOVERY_REQUEST=8607;
     private static final long RECOVERY_INTERVAL_MS=10*60*1000L;
@@ -59,6 +59,12 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
             return START_NOT_STICKY;
+        }
+        if(ACTION_STOP_HID.equals(action)){
+            QuestShizukuSupport.stopHid();
+            if(client!=null)client.refreshShare();
+            onState("Virtual HID stopped locally");
+            return keepOrStop(startId);
         }
         String handoff=intent==null?null:intent.getStringExtra(EXTRA_HANDOFF);
         boolean fresh=ACTION_NEW_PAIR.equals(action);
@@ -218,7 +224,12 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         PendingIntent ri=PendingIntent.getService(this,2,reconnect,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         Intent stop=new Intent(this,WorkspaceService.class).setAction(ACTION_STOP);
         PendingIntent si=PendingIntent.getService(this,1,stop,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-        NotificationCompat.Builder builder=new NotificationCompat.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle("AILinux Helper · Workspace").setContentText(text).setStyle(new NotificationCompat.BigTextStyle().bigText(text)).setCategory(NotificationCompat.CATEGORY_SERVICE).setOnlyAlertOnce(true).setOngoing(true).setContentIntent(pi).addAction(0,"Open",pi).addAction(0,"Reconnect",ri);
+        NotificationCompat.Builder builder=new NotificationCompat.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle("AILinux Helper · Workspace").setContentText(text).setStyle(new NotificationCompat.BigTextStyle().bigText(text)).setCategory(NotificationCompat.CATEGORY_SERVICE).setOnlyAlertOnce(true).setOngoing(true).setContentIntent(pi).addAction(0,"Open",pi);
+        if(HelperEdition.isQuest(getPackageName())){
+            Intent stopHid=new Intent(this,WorkspaceService.class).setAction(ACTION_STOP_HID);
+            PendingIntent hi=PendingIntent.getService(this,4,stopHid,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+            builder.addAction(0,"STOP HID",hi);
+        }else builder.addAction(0,"Reconnect",ri);
         if(state!=null&&state.screenObserveWanted()&&(screenCapture==null||!screenCapture.isReady())){
             Intent restore=new Intent(launcherIntent()).putExtra(MainActivity.EXTRA_REAUTHORIZE_SCREEN,true);
             PendingIntent vi=PendingIntent.getActivity(this,3,restore,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);

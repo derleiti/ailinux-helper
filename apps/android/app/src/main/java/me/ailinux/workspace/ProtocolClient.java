@@ -302,6 +302,7 @@ final class ProtocolClient extends WebSocketListener {
     @Override public synchronized void onMessage(WebSocket socket,String text){
         if(socket!=ws||stopped.get())return;
         lastInboundAtMs=android.os.SystemClock.elapsedRealtime();
+        QuestShizukuSupport.noteTransportInbound();
         try{
             JSONObject msg=new JSONObject(text);
             String error=msg.optString("error","");
@@ -459,7 +460,7 @@ final class ProtocolClient extends WebSocketListener {
                     closeTransport(false);scheduleReconnect("Share acknowledgement timeout");return;
                 }
                 long silence=lastInboundAtMs<=0L?0L:now-lastInboundAtMs;
-                if(silence>(hidReady()?20000L:45000L)){
+                if(silence>(hidReady()?QuestHidLifetime.SERVER_SILENCE_MS:45000L)){
                     closeTransport(false);scheduleReconnect("Executor heartbeat timeout");return;
                 }
                 boolean access=state.computerControl()&&DeviceControlService.isReady();
