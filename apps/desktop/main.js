@@ -37,6 +37,7 @@ let lastNotifiedState = '';
 let statusTimer = null;
 let liveVision = null;
 let computerControlConfirmed = false;
+let deviceSessionGeneration = 0;
 
 let deviceShare = {
   clipboardRead: false,
@@ -167,9 +168,17 @@ async function publicResourceInventory() {
 
 function updateDeviceShare(patch = {}) {
   const allowed = ['clipboardRead', 'clipboardWrite', 'screenObserve', 'systemObserve', 'systemControl', 'computerControl', 'resourceAdvertise', 'computeAdvertise', 'mcpAdvertise'];
-  for (const key of allowed) if (Object.prototype.hasOwnProperty.call(patch, key)) deviceShare[key] = patch[key] === true;
+  for (const key of allowed) if (Object.prototype.hasOwnProperty.call(patch, key)) {
+    const value = patch[key] === true;
+    if (deviceShare[key] !== value) deviceSessionGeneration++;
+    deviceShare[key] = value;
+  }
   if (deviceShare.computeAdvertise && !shellBackends.backendAvailable('docker')[0]) deviceShare.computeAdvertise = false;
-  if (Object.prototype.hasOwnProperty.call(patch, 'computerControl') && patch.computerControl !== true) computerControlConfirmed = false;
+  if (Object.prototype.hasOwnProperty.call(patch, 'computerControl') && patch.computerControl !== true) {
+    computerControlConfirmed = false;
+    portableRuntime.stopPortalInput();
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'screenObserve') && patch.screenObserve !== true) liveVision?.revoke();
   saveDeviceShare();
   helperLog('share_profile_changed', { profile: publicShareProfile(), adapters: portableRuntime.capabilities() });
   rebuildTrayMenu();
@@ -239,12 +248,14 @@ async function releaseHostShell() {
 }
 
 function registerHelperIpc() {
-  if (!liveVision) liveVision = new DesktopLiveVision({ desktopCapturer, screen, onEvent: (event, detail) => helperLog('vision_' + event, detail) });
+  if (!liveVision) liveVision = new DesktopLiveVision({ desktopCapturer, screen, onEvent: (event, detail) => { helperLog('vision_' + event, detail); try { window?.webContents?.send('ailinux:vision-state-changed'); } catch {} } });
   ipcMain.handle('ailinux-helper:get-capabilities', (event) => {
     assertTrustedIpc(event);
     const adapters = portableRuntime.capabilities();
     const capabilities = {
       platform: PLATFORM_LABEL,
+      helper_version: app.getVersion(),
+      adapters,
       clipboard_read: deviceShare.clipboardRead,
       clipboard_write: deviceShare.clipboardWrite,
       computer_screenshot: deviceShare.screenObserve,
@@ -341,70 +352,92 @@ function registerHelperIpc() {
     helperLog('deep_link_pair_code_consumed', { delivered: Boolean(code) });
     return { pair_code: code };
   });
-  ipcMain.handle('ailinux-helper:ui-clipboard-write', (event, text) => {
+  ipcMain.handle('ailinux-helper:ui-clipboard-write', async (event, text) => {
     assertTrustedIpc(event);
     const value = String(text ?? '').slice(0, 1024 * 1024);
-    clipboard.writeText(value);
+    await clipboard.writeText(value);
     return { ok: true, bytes: Buffer.byteLength(value, 'utf8') };
   });
-  ipcMain.handle('ailinux-helper:clipboard-read', (event) => {
+  ipcMain.handle('ailinux-helper:clipboard-read', async (event) => {
     assertTrustedIpc(event);
     if (!deviceShare.clipboardRead) throw new Error('clipboard read is not shared');
-    return { text: clipboard.readText() };
+    // Keep only structured-clone-safe UTF-8 text across IPC. On Linux some
+    // Wayland clipboard owners expose a text MIME buffer rather than readText.
+    try {
+      return String((await clipboard.readText()) ?? '').slice(0, 1024 * 1024);
+    } catch (error) {
+      if (process.platform !== 'linux') throw error;
+      const formats = await clipboard.availableFormats();
+      for (const format of ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain']) {
+        if (!formats.includes(format)) continue;
+        const buffer = await clipboard.readBuffer(format);
+        if (Buffer.isBuffer(buffer)) return buffer.toString('utf8').slice(0, 1024 * 1024);
+      }
+      throw new Error('Clipboard text could not be read: ' + String(error?.message || error));
+    }
   });
-  ipcMain.handle('ailinux-helper:clipboard-write', (event, text) => {
+  ipcMain.handle('ailinux-helper:clipboard-write', async (event, text) => {
     assertTrustedIpc(event);
     if (!deviceShare.clipboardWrite) throw new Error('clipboard write is not shared');
     const value = String(text ?? '').slice(0, 1024 * 1024);
-    clipboard.writeText(value);
+    await clipboard.writeText(value);
     return { ok: true, bytes: Buffer.byteLength(value, 'utf8') };
   });
   ipcMain.handle('ailinux-helper:device-info', async (event) => {
     assertTrustedIpc(event);
     if (!deviceShare.resourceAdvertise && !deviceShare.systemObserve) throw new Error('device inspection is not shared');
-    return { ...(await publicResourceInventory()), adapters: portableRuntime.capabilities(), hostname: os.hostname() };
+    return { ...(await publicResourceInventory()), helper_version: app.getVersion(), adapters: portableRuntime.capabilities(), hostname: os.hostname() };
   });
   ipcMain.handle('ailinux-helper:process-ops', async (event, args) => {
     assertTrustedIpc(event);
+    const generation = deviceSessionGeneration;
     const payload = args && typeof args === 'object' ? args : {};
     const mutating = String(payload.action || 'list') === 'signal';
     if (mutating && !deviceShare.systemControl) throw new Error('system control is not shared');
     if (!mutating && !deviceShare.systemObserve && !deviceShare.systemControl) throw new Error('system inspection is not shared');
     if (mutating && !(await confirmPrivilegedAction('control process ' + String(payload.pid || ''), 'A local process will receive a signal.'))) return { ok: false, error: 'cancelled by user' };
+    if (mutating && (!deviceShare.systemControl || generation !== deviceSessionGeneration)) throw new Error('control was revoked while awaiting confirmation');
     return portableRuntime.processOps(payload);
   });
   ipcMain.handle('ailinux-helper:service-ops', async (event, args) => {
     assertTrustedIpc(event);
+    const generation = deviceSessionGeneration;
     const payload = args && typeof args === 'object' ? args : {};
     const action = String(payload.action || 'list');
     const mutating = ['start', 'stop', 'restart'].includes(action);
     if (mutating && !deviceShare.systemControl) throw new Error('system control is not shared');
     if (!mutating && !deviceShare.systemObserve && !deviceShare.systemControl) throw new Error('system inspection is not shared');
     if (mutating && !(await confirmPrivilegedAction(action + ' service ' + String(payload.service || ''), 'A local operating-system service will be changed.'))) return { ok: false, error: 'cancelled by user' };
+    if (mutating && (!deviceShare.systemControl || generation !== deviceSessionGeneration)) throw new Error('control was revoked while awaiting confirmation');
     return portableRuntime.serviceOps(payload);
   });
   ipcMain.handle('ailinux-helper:app-ops', async (event, args) => {
     assertTrustedIpc(event);
+    const generation = deviceSessionGeneration;
     if (!deviceShare.systemControl) throw new Error('application control is not shared');
     const payload = args && typeof args === 'object' ? args : {};
     const action = String(payload.action || 'list');
     if (action !== 'list' && !(await confirmPrivilegedAction(action + ' application ' + String(payload.app || ''), 'A local desktop application will be controlled.'))) return { ok: false, error: 'cancelled by user' };
+    if (action !== 'list' && (!deviceShare.systemControl || generation !== deviceSessionGeneration)) throw new Error('control was revoked while awaiting confirmation');
     const result = await portableRuntime.appOps(payload);
     if (action !== 'list') liveVision?.noteInteraction();
     return result;
   });
   ipcMain.handle('ailinux-helper:window-ops', async (event, args) => {
     assertTrustedIpc(event);
+    const generation = deviceSessionGeneration;
     if (!deviceShare.computerControl) throw new Error('computer control is not shared');
     const payload = args && typeof args === 'object' ? args : {};
     const action = String(payload.action || 'list');
     if (action !== 'list' && !(await confirmPrivilegedAction(action + ' desktop window', 'The AI will control a visible desktop window.'))) return { ok: false, error: 'cancelled by user' };
+    if (action !== 'list' && (!deviceShare.computerControl || generation !== deviceSessionGeneration)) throw new Error('control was revoked while awaiting confirmation');
     const result = await portableRuntime.windowOps(payload);
     if (action !== 'list') liveVision?.noteInteraction();
     return result;
   });
   ipcMain.handle('ailinux-helper:computer-input', async (event, args) => {
     assertTrustedIpc(event);
+    const generation = deviceSessionGeneration;
     if (!deviceShare.computerControl) throw new Error('computer control is not shared');
     if (!computerControlConfirmed) {
       const allowed = await confirmPrivilegedAction(
@@ -412,6 +445,7 @@ function registerHelperIpc() {
         'After this one-time confirmation, bounded AI input calls are allowed until computer control is disabled or the Helper exits. Wayland may show an additional system Remote Desktop permission dialog.'
       );
       if (!allowed) return { ok: false, error: 'cancelled by user' };
+      if (!deviceShare.computerControl || generation !== deviceSessionGeneration) throw new Error('computer control was revoked while awaiting confirmation');
       computerControlConfirmed = true;
       helperLog('computer_control_confirmed', { adapter: portableRuntime.inputAdapter() });
     }
@@ -426,6 +460,20 @@ function registerHelperIpc() {
       throw error;
     }
   });
+  ipcMain.handle('ailinux-helper:ui-vision-select', async (event) => {
+    assertTrustedIpc(event);
+    if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
+    liveVision.revoke();
+    return liveVision.start({});
+  });
+  ipcMain.handle('ailinux-helper:ui-end-device-session', (event) => {
+    assertTrustedIpc(event);
+    deviceSessionGeneration++;
+    computerControlConfirmed = false;
+    portableRuntime.stopPortalInput();
+    liveVision?.revoke();
+    return true;
+  });
   ipcMain.handle('ailinux-helper:vision-start', async (event, args) => {
     assertTrustedIpc(event); if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
     return liveVision.start(args && typeof args === 'object' ? args : {});
@@ -437,7 +485,16 @@ function registerHelperIpc() {
   ipcMain.handle('ailinux-helper:vision-observe', async (event, args) => {
     assertTrustedIpc(event); if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
     if (!liveVision.active) await liveVision.start({});
-    return liveVision.observe(args && typeof args === 'object' ? args : {});
+    const generation = liveVision.captureGeneration;
+    const result = await liveVision.observe(args && typeof args === 'object' ? args : {});
+    // A native scene is optional; do not make video sampling depend on AT-SPI.
+    // Only explicit scene requests perform the bounded accessibility query.
+    if (args?.include_scene === true) {
+      const scene = await portableRuntime.accessibilityScene();
+      if (!deviceShare.screenObserve || !liveVision.active || generation !== liveVision.captureGeneration) throw new Error('display observation revoked');
+      result.scene = scene;
+    }
+    return result;
   });
   ipcMain.handle('ailinux-helper:vision-stop', (event) => {
     assertTrustedIpc(event); if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
@@ -683,9 +740,9 @@ function createWindow() {
   configureSession(ses);
 
   window = new BrowserWindow({
-    width: 980,
-    height: 820,
-    minWidth: 720,
+    width: process.platform === 'linux' ? 510 : 980,
+    height: process.platform === 'linux' ? 790 : 820,
+    minWidth: process.platform === 'linux' ? 360 : 720,
     minHeight: 560,
     show: false,
     title: `${APP_NAME} · ${PLATFORM_LABEL}`,
@@ -785,6 +842,8 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     quitting = true;
+    portableRuntime.stopPortalInput();
+    liveVision?.revoke();
     if (statusTimer) clearInterval(statusTimer);
     if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {
       powerSaveBlocker.stop(powerBlockerId);

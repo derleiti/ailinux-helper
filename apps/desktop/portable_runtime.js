@@ -105,6 +105,17 @@ function rejectPortalPending(error) {
   portalPending.clear();
 }
 
+function stopPortalInput() {
+  const child = portalChild;
+  portalChild = null;
+  portalBuffer = '';
+  rejectPortalPending(new Error('XDG RemoteDesktop input session revoked'));
+  if (child) {
+    try { child.stdin.destroy(); } catch {}
+    try { child.kill('SIGTERM'); } catch {}
+  }
+}
+
 function ensurePortalChild() {
   if (portalChild && !portalChild.killed) return portalChild;
   const python = systemPython();
@@ -117,6 +128,7 @@ function ensurePortalChild() {
   portalBuffer = '';
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => {
+    if (portalChild !== child) return;
     portalBuffer += chunk;
     while (portalBuffer.includes('\n')) {
       const idx = portalBuffer.indexOf('\n');
@@ -133,14 +145,17 @@ function ensurePortalChild() {
       else pending.resolve(msg.result || msg);
     }
   });
+  child.stdin.on('error', (error) => { if (portalChild === child) { rejectPortalPending(error); stopPortalInput(); } });
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', () => {});
   child.on('exit', (code, signal) => {
-    if (portalChild === child) portalChild = null;
+    if (portalChild !== child) return;
+    portalChild = null;
     rejectPortalPending(new Error(`XDG RemoteDesktop bridge exited (${code ?? signal ?? 'unknown'})`));
   });
   child.on('error', (error) => {
-    if (portalChild === child) portalChild = null;
+    if (portalChild !== child) return;
+    portalChild = null;
     rejectPortalPending(error);
   });
   return child;
@@ -152,7 +167,8 @@ function portalComputerInput(args = {}) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       portalPending.delete(id);
-      reject(new Error('XDG RemoteDesktop input request timed out'));
+      reject(new Error('XDG RemoteDesktop input request timed out; session closed'));
+      if (portalChild === child) stopPortalInput();
     }, 130000);
     portalPending.set(id, { resolve, reject, timer });
     try { child.stdin.write(JSON.stringify({ id, args }) + '\n'); }
@@ -172,6 +188,21 @@ function inputAdapter() {
   return linuxInputAdapter();
 }
 
+async function accessibilityScene() {
+  const unavailable = reason => ({ available: false, adapter: process.platform === 'linux' ? 'atspi' : process.platform, reason, semantic_invoke_supported: false });
+  if (process.platform !== 'linux') return unavailable('native accessibility adapter unavailable');
+  const python = systemPython();
+  const shipped = process.resourcesPath ? path.join(process.resourcesPath, 'atspi_scene.py') : '';
+  const script = shipped && fs.existsSync(shipped) ? shipped : path.join(__dirname, 'atspi_scene.py');
+  if (!python || !fs.existsSync(script)) return unavailable('AT-SPI adapter not installed');
+  const result = await run(python, [script], { timeout: 1000 });
+  if (!result.ok) return unavailable('AT-SPI observation unavailable or timed out');
+  try {
+    const data = JSON.parse(result.stdout);
+    return data && typeof data.available === 'boolean' ? data : unavailable('invalid AT-SPI response');
+  } catch { return unavailable('invalid AT-SPI response'); }
+}
+
 function capabilities() {
   return {
     platform: process.platform,
@@ -182,6 +213,7 @@ function capabilities() {
     input: Boolean(inputAdapter()),
     window_adapter: windowAdapter() || 'unavailable',
     input_adapter: inputAdapter() || 'unavailable',
+    input_actions: !inputAdapter() ? [] : ['click', 'double_click', ...(process.platform === 'darwin' ? [] : ['move']), 'scroll', 'type', 'key', ...(inputAdapter() === 'xdg-remote-desktop-portal' ? ['swipe'] : [])],
     linux_session: process.platform === 'linux' ? linuxSessionType() : '',
   };
 }
@@ -273,22 +305,96 @@ async function serviceOps(args = {}) {
 }
 
 function detachedLaunch(file, args = []) {
-  try {
-    const child = spawn(file, args.map((v) => String(v)), { detached: true, stdio: 'ignore', windowsHide: true });
-    child.unref(); return { ok: true, pid: child.pid || null, app: file };
-  } catch (error) { return { ok: false, error: String(error.message || error), app: file }; }
+  return new Promise((resolve) => {
+    try {
+      const child = spawn(file, args.map((v) => String(v)), { detached: true, stdio: 'ignore', windowsHide: true });
+      // spawn() can return a ChildProcess before an asynchronous ENOENT.
+      // Keep the error handler attached even after the initial result.
+      child.on('error', (error) => resolve({ ok: false, error: String(error.message || error), app: file }));
+      child.once('spawn', () => {
+        child.unref();
+        resolve({ ok: true, pid: child.pid || null, app: file, request_submitted: true, foreground_verified: false });
+      });
+    } catch (error) { resolve({ ok: false, error: String(error.message || error), app: file }); }
+  });
 }
 
 function escapeApple(value) { return String(value || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"'); }
+
+// Read freedesktop launcher metadata, never expose Exec or process command lines.
+// XDG_DATA_HOME entries override the same desktop ID in system directories.
+function linuxLauncherEntries(env = process.env) {
+  const bases = [env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), ...(env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':')];
+  const desktops = String(env.XDG_CURRENT_DESKTOP || '').split(':').filter(Boolean);
+  const seen = new Set(), apps = [];
+  let visited = 0;
+  function scan(base, rel = '', depth = 0) {
+    if (depth > 4 || visited >= 6000) return;
+    let entries;
+    try { entries = fs.readdirSync(path.join(base, rel), { withFileTypes: true }); } catch { return; }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (++visited > 6000) return;
+      const sub = path.join(rel, entry.name);
+      if (entry.isDirectory()) { scan(base, sub, depth + 1); continue; }
+      if ((!entry.isFile() && !entry.isSymbolicLink()) || !entry.name.endsWith('.desktop')) continue;
+      const id = sub.split(path.sep).join('-');
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const file = path.join(base, sub);
+      let text;
+      try {
+        const stat = fs.statSync(file);
+        if (!stat.isFile() || stat.size > 262144) continue;
+        text = fs.readFileSync(file, 'utf8');
+      } catch { continue; }
+      const fields = Object.create(null);
+      let inDesktopEntry = false;
+      for (const line of text.split(/\r?\n/)) {
+        if (/^\s*\[/.test(line)) {
+          if (inDesktopEntry) break;
+          inDesktopEntry = line.trim() === '[Desktop Entry]';
+          continue;
+        }
+        if (!inDesktopEntry || line.startsWith('#')) continue;
+        const split = line.indexOf('=');
+        if (split > 0) fields[line.slice(0, split)] = line.slice(split + 1);
+      }
+      if (fields.Type !== 'Application' || fields.Hidden === 'true' || fields.NoDisplay === 'true' || !fields.Name) continue;
+      if (fields.TryExec && !which(fields.TryExec)) continue;
+      const only = (fields.OnlyShowIn || '').split(';').filter(Boolean);
+      const excluded = (fields.NotShowIn || '').split(';').filter(Boolean);
+      if (only.length && !desktops.some(d => only.includes(d))) continue;
+      if (desktops.some(d => excluded.includes(d))) continue;
+      apps.push({ app: fields.Name.slice(0, 256), package: id, desktop_id: id, file });
+    }
+  }
+  for (const base of bases) if (path.isAbsolute(base)) scan(path.join(base, 'applications'));
+  return apps.sort((a, b) => a.app.localeCompare(b.app) || a.desktop_id.localeCompare(b.desktop_id));
+}
 
 async function appOps(args = {}) {
   const action = String(args.action || 'list').toLowerCase();
   const appName = String(args.app || '').trim();
   if (!['list', 'launch', 'focus', 'close'].includes(action)) throw new Error('unsupported app action');
+  if (action === 'list' && process.platform === 'linux') {
+    const query = cleanQuery(args.query || args.app);
+    const entries = linuxLauncherEntries().filter(item => !query || (item.app + ' ' + item.desktop_id).toLowerCase().includes(query));
+    const apps = entries.slice(0, parseLimit(args.limit, 200)).map(({ file, ...item }) => item);
+    return { ok: true, apps, count: apps.length, scope: 'visible_launchers', truncated: entries.length > apps.length };
+  }
   if (action === 'list') return processOps({ action: 'list', query: args.query || '', limit: args.limit || 100 });
   if (!appName || appName.length > 512 || /[\r\n\0]/.test(appName)) throw new Error('invalid app');
   if (action === 'launch') {
     if (process.platform === 'darwin') return run(which('open') || 'open', ['-a', appName, ...(Array.isArray(args.args) && args.args.length ? ['--args', ...args.args.slice(0, 64)] : [])]);
+    if (process.platform === 'linux' && appName.endsWith('.desktop')) {
+      const entry = linuxLauncherEntries().find(item => item.desktop_id === appName);
+      if (!entry) return { ok: false, error: 'visible desktop launcher not found', app: appName };
+      const gio = which('gio');
+      if (!gio) return { ok: false, error: 'GIO desktop launcher unavailable', app: appName };
+      const launched = await run(gio, ['launch', entry.file, ...(Array.isArray(args.args) ? args.args.slice(0, 64) : [])]);
+      return { ok: launched.ok, app: entry.app, package: entry.desktop_id, request_submitted: launched.ok, foreground_verified: false, error: launched.error };
+    }
     return detachedLaunch(appName, Array.isArray(args.args) ? args.args.slice(0, 64) : []);
   }
   if (process.platform === 'darwin') {
@@ -364,6 +470,10 @@ async function windowOps(args = {}) {
 const KEY_MAP_MAC = { enter: 36, return: 36, escape: 53, esc: 53, tab: 48, space: 49, backspace: 51, delete: 117, up: 126, down: 125, left: 123, right: 124 };
 async function computerInput(args = {}) {
   const action = String(args.action || '').toLowerCase();
+  if (action === 'swipe') {
+    if (process.platform !== 'linux' || linuxInputAdapter() !== 'xdg-remote-desktop-portal') throw new Error('drag is not supported by this desktop input adapter');
+    return portalComputerInput(args);
+  }
   if (!['click', 'double_click', 'move', 'scroll', 'type', 'key'].includes(action)) throw new Error('unsupported input action');
   if (process.platform === 'linux') {
     if (linuxInputAdapter() === 'xdg-remote-desktop-portal') return portalComputerInput(args);
@@ -406,4 +516,4 @@ async function computerInput(args = {}) {
   return run(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script, String(x), String(y), action, String(Math.trunc(Number(args.delta_y || 0)))]);
 }
 
-module.exports = { which, run, capabilities, processOps, serviceOps, appOps, windowOps, computerInput, windowAdapter, inputAdapter, linuxSessionType, linuxWaylandSession, portalInputAvailable };
+module.exports = { which, run, capabilities, processOps, serviceOps, appOps, windowOps, computerInput, windowAdapter, inputAdapter, linuxSessionType, linuxWaylandSession, portalInputAvailable, linuxLauncherEntries, stopPortalInput, accessibilityScene };

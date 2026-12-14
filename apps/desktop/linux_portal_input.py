@@ -7,6 +7,7 @@ permission prompt and session; the helper never opens /dev/uinput directly.
 import json
 import math
 import os
+import signal
 import sys
 import time
 import uuid
@@ -214,19 +215,71 @@ def key_event(keysym, state, *, handle=None):
     portal.NotifyKeyboardKeysym(handle, dbus.Dictionary({}, signature="sv"), dbus.Int32(int(keysym)), dbus.UInt32(state))
 
 
+def text_keysyms(text):
+    # C0 control codepoints are not X11 keysyms. Normalize line endings
+    # before emitting any input, and reject unsupported control characters.
+    result = []
+    for ch in text.replace("\r\n", "\n").replace("\r", "\n"):
+        if ch == "\n":
+            result.append(KEYSYM["enter"])
+        elif ch == "\t":
+            result.append(KEYSYM["tab"])
+        else:
+            cp = ord(ch)
+            if cp < 32 or 0x7F <= cp <= 0x9F or 0xD800 <= cp <= 0xDFFF:
+                raise ValueError("unsupported control character in text")
+            result.append(cp if cp <= 0xFF else (0x01000000 | cp))
+    return result
+
+
 def type_text(text):
-    for ch in text:
-        cp = ord(ch)
-        # X11/portal keysyms: Latin-1 is identical; other Unicode codepoints use
-        # the standard 0x01000000 prefix.
-        ks = cp if cp <= 0xFF else (0x01000000 | cp)
-        key_event(ks, STATE_PRESSED)
-        key_event(ks, STATE_RELEASED)
+    sequence = text_keysyms(text)
+    if not sequence:
+        return
+    handle = ensure_session()
+    for ks in sequence:
+        try:
+            key_event(ks, STATE_PRESSED, handle=handle)
+        finally:
+            key_event(ks, STATE_RELEASED, handle=handle)
+
+
+def drag_coordinate(args, name, alias=None):
+    value = args.get(name, args.get(alias) if alias else None)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 32768:
+        raise ValueError("invalid drag coordinate: " + name)
+    return value
+
+
+def drag_pointer(args):
+    x = drag_coordinate(args, "x", "x1")
+    y = drag_coordinate(args, "y", "y1")
+    x2 = drag_coordinate(args, "x2")
+    y2 = drag_coordinate(args, "y2")
+    duration = args.get("duration_ms", 350)
+    if isinstance(duration, bool) or not isinstance(duration, int) or not 40 <= duration <= 3000:
+        raise ValueError("invalid drag duration")
+    button = BTN.get(str(args.get("button") or "left").lower())
+    if button is None:
+        raise ValueError("invalid drag button")
+    pointer_to(x, y)
+    handle = ensure_session()
+    options = dbus.Dictionary({}, signature="sv")
+    steps = max(1, min(30, duration // 20))
+    try:
+        portal.NotifyPointerButton(handle, options, dbus.Int32(button), dbus.UInt32(STATE_PRESSED))
+        # Use relative motion while held: never jump to the desktop origin.
+        for _ in range(steps):
+            portal.NotifyPointerMotion(handle, options, dbus.Double((x2 - x) / steps), dbus.Double((y2 - y) / steps))
+            time.sleep(duration / steps / 1000)
+    finally:
+        # Release only on the already-authorized session, even on failure.
+        portal.NotifyPointerButton(handle, options, dbus.Int32(button), dbus.UInt32(STATE_RELEASED))
 
 
 def handle(args):
     action = str(args.get("action") or "").lower()
-    if action not in {"click", "double_click", "move", "scroll", "type", "key"}:
+    if action not in {"click", "double_click", "move", "scroll", "type", "key", "swipe"}:
         raise ValueError("unsupported input action")
     if action in {"move", "click", "double_click"}:
         pointer_to(int(args.get("x") or 0), int(args.get("y") or 0))
@@ -245,6 +298,8 @@ def handle(args):
         if dx or dy:
             notify(portal.NotifyPointerAxis, dbus.Double(dx), dbus.Double(dy))
             notify(portal.NotifyPointerAxis, dbus.Double(0), dbus.Double(0), finish=True)
+    elif action == "swipe":
+        drag_pointer(args)
     elif action == "type":
         type_text(str(args.get("text") or "")[:65536])
     elif action == "key":
@@ -265,14 +320,32 @@ def main():
         print(json.dumps({"ready": False, "error": f"portal initialization failed: {exc}"}), flush=True)
         return 3
     print(json.dumps({"ready": True, "adapter": "xdg-remote-desktop-portal"}), flush=True)
-    for line in sys.stdin:
-        req = None
-        try:
-            req = json.loads(line)
-            result = handle(req.get("args") or {})
-            print(json.dumps({"id": req.get("id"), "result": result}), flush=True)
-        except Exception as exc:
-            print(json.dumps({"id": req.get("id") if isinstance(req, dict) else None, "error": str(exc)}), flush=True)
+    revoked = False
+    def terminate(_signal, _frame):
+        nonlocal revoked
+        revoked = True
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        for line in sys.stdin:
+            if revoked:
+                break
+            req = None
+            try:
+                req = json.loads(line)
+                result = handle(req.get("args") or {})
+                print(json.dumps({"id": req.get("id"), "result": result}), flush=True)
+            except Exception as exc:
+                if revoked:
+                    break
+                print(json.dumps({"id": req.get("id") if isinstance(req, dict) else None, "error": str(exc)}), flush=True)
+    finally:
+        if session_handle:
+            try:
+                dbus.Interface(bus.get_object(BUS_NAME, session_handle), SESSION_IFACE).Close()
+            except Exception:
+                pass
     return 0
 
 

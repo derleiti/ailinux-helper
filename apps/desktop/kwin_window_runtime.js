@@ -89,7 +89,7 @@ function buildScript(spec, marker, nonce = 'test') {
     '      if (!win.closeable) throw new Error("window is not closeable");',
     '      win.closeWindow();',
     '    } else throw new Error("unsupported action");',
-    '    finish({ ok:true, action:spec.action, window:data(win) });',
+    '    finish({ ok:true, action:spec.action, window:data(win), request_submitted:true, outcome_verified: spec.action === "focus" ? !!win.active : spec.action === "minimize" ? !!win.minimized : false });',
     '  } catch (error) {',
     '    finish({ ok:false, error:String(error && error.message || error) });',
     '  }',

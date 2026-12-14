@@ -1,0 +1,170 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const { spawnSync } = require('node:child_process');
+const runtime = require('../portable_runtime');
+
+test('nonexistent desktop executable is a failed launch, not ok with a null pid', async () => {
+  if (process.platform !== 'linux') return;
+  const r = await runtime.appOps({ action: 'launch', app: 'ailinux-nonexistent-launcher-' + process.pid });
+  assert.equal(r.ok, false);
+  assert.ok(r.error);
+});
+
+test('Linux launcher inventory honors user override and never returns Exec arguments', () => {
+  if (process.platform !== 'linux') return;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'helper-launchers-'));
+  try {
+    const user = path.join(root, 'user'), system = path.join(root, 'system');
+    for (const dir of [user, system]) fs.mkdirSync(path.join(dir, 'applications'), { recursive: true });
+    const write = (base, id, fields) => fs.writeFileSync(path.join(base, 'applications', id), '[Desktop Entry]\n' + fields + '\n');
+    write(system, 'visible.desktop', 'Type=Application\nName=Visible\nExec=example --private=not-shared');
+    write(system, 'hidden.desktop', 'Type=Application\nName=Hidden system\nExec=example');
+    write(user, 'hidden.desktop', 'Type=Application\nName=Hidden override\nHidden=true');
+    write(system, 'other.desktop', 'Type=Application\nName=Other DE\nOnlyShowIn=GNOME;');
+    const entries = runtime.linuxLauncherEntries({ XDG_DATA_HOME: user, XDG_DATA_DIRS: system, XDG_CURRENT_DESKTOP: 'KDE' });
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].desktop_id, 'visible.desktop');
+    assert.equal(entries[0].app, 'Visible');
+    assert.doesNotMatch(JSON.stringify(entries), /not-shared|Exec=/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Vision observe reports age of cached frame rather than its initial zero', async () => {
+  const filename = path.join(__dirname, '../live_vision.js');
+  const mod = { exports: {} };
+  const ctx = { module: mod, exports: mod.exports, require: name => name === 'electron' ? {} : require(name), process, Buffer, Date, setTimeout, clearTimeout };
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), ctx, { filename });
+  const vision = new mod.exports.DesktopLiveVision({ desktopCapturer: {}, screen: { getPrimaryDisplay: () => ({ size: { width: 2560, height: 1440 } }) } });
+  vision.active = true; vision.frameId = 7; vision.sceneId = 3;
+  vision.frame = { frame_id: 7, scene_id: 3, timestamp_ms: Date.now() - 1500, frame_age_ms: 0, width: 960, height: 540, native_width: 1920, native_height: 1080, data: 'test', mime: 'image/jpeg' };
+  const out = await vision.observe({ visual: false });
+  assert.ok(out.frame_age_ms >= 1400);
+  assert.equal(out.native_width, 1920);
+  assert.equal(out.stale, true);
+  assert.equal(out.data, undefined);
+});
+
+test('Wayland text and drag bridge preserves newline/tab and releases the button after failure', (t) => {
+  if (process.platform !== 'linux') return;
+  const bridge = path.join(__dirname, '../linux_portal_input.py');
+  const code = [
+    'import importlib.util, sys, types',
+    'spec=importlib.util.spec_from_file_location("portal", sys.argv[1])',
+    'm=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+    'assert m.text_keysyms("A\\r\\nB\\t\\u00e4\\u20ac") == [65, 0xff0d, 66, 0xff09, 0xe4, 0x010020ac]',
+    'try: m.text_keysyms("ok\\x00")',
+    'except ValueError: pass',
+    'else: raise AssertionError("NUL accepted")',
+    'events=[]',
+    'm.dbus=types.SimpleNamespace(Dictionary=lambda *a, **k: {}, Int32=int, UInt32=int, Double=float)',
+    'm.ensure_session=lambda: "session"',
+    'm.pointer_to=lambda x,y: events.append(("move",x,y))',
+    'm.time.sleep=lambda _: None',
+    'def button(h,o,b,s): events.append(("button",b,s))',
+    'def motion(*a): raise RuntimeError("simulated motion failure")',
+    'm.portal=types.SimpleNamespace(NotifyPointerButton=button,NotifyPointerMotion=motion)',
+    'try: m.drag_pointer(dict(x=10,y=20,x2=30,y2=40,duration_ms=40))',
+    'except RuntimeError: pass',
+    'else: raise AssertionError("motion failure lost")',
+    'assert events == [("move",10,20),("button",0x110,1),("button",0x110,0)], events',
+    'events.clear()',
+    'try: m.drag_pointer(dict(x=10,y=20,x2=-1,y2=40,duration_ms=40))',
+    'except ValueError: pass',
+    'else: raise AssertionError("invalid coordinate accepted")',
+    'assert not events'
+  ].join('\n');
+  const r = spawnSync('python3', ['-c', code, bridge], { encoding: 'utf8' });
+  if (r.error?.code === 'ENOENT') return t.skip('python3 not available');
+  assert.equal(r.status, 0, r.stderr || String(r.error || ''));
+});
+
+test('display revocation clears cached frames and destroys authorized capture', async () => {
+  const filename = path.join(__dirname, '../live_vision.js');
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module: mod, exports: mod.exports, require: name => name === 'electron' ? {} : require(name), process, Buffer, Date, setTimeout, clearTimeout }, { filename });
+  const vision = new mod.exports.DesktopLiveVision({ desktopCapturer: {}, screen: { getPrimaryDisplay: () => ({ size: { width: 2560, height: 1440 } }) } });
+  let destroyed = false;
+  vision.active = true; vision.streamReady = true; vision.frame = { data: 'old', timestamp_ms: Date.now() };
+  vision.captureWindow = { isDestroyed: () => destroyed, destroy: () => { destroyed = true; } };
+  const state = vision.revoke();
+  assert.equal(destroyed, true);
+  assert.equal(state.active, false);
+  assert.equal(state.capture_ready, false);
+  assert.equal(vision.frame, null);
+  await assert.rejects(vision.observe({ visual: true }), /stopped/);
+});
+
+test('queued WebMCP work cannot execute on a closed or replaced transport', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../web/app.js'), 'utf8');
+  const start = source.indexOf('async function runQueuedToolCall(');
+  const end = source.indexOf('function queueToolCall(', start);
+  const old = { readyState: 1, send() {} }, next = { readyState: 1, send() {} };
+  let executed = 0;
+  const ctx = { ws: next, manualDisconnect: false, workspaceAttached: true, WebSocket: { OPEN: 1 }, execute: async () => { executed++; return {}; }, result: data => data };
+  vm.runInNewContext(source.slice(start, end), ctx);
+  const msg = { id: 1, params: { name: 'client_workspace_tool', arguments: { tool: 'computer_input' } } };
+  await ctx.runQueuedToolCall(msg, old);
+  assert.equal(executed, 0);
+  ctx.workspaceAttached = false;
+  await ctx.runQueuedToolCall(msg, next);
+  assert.equal(executed, 0);
+  ctx.workspaceAttached = true;
+  await ctx.runQueuedToolCall(msg, next);
+  assert.equal(executed, 1);
+});
+
+test('AT-SPI adapter returns unavailable without a desktop session bus', t => {
+  if (process.platform !== 'linux') return;
+  const env = { ...process.env }; delete env.DBUS_SESSION_BUS_ADDRESS;
+  const r = spawnSync('python3', [path.join(__dirname, '../atspi_scene.py')], { encoding: 'utf8', env, timeout: 5000 });
+  if (r.error?.code === 'ENOENT') return t.skip('python3 not available');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).available, false);
+});
+
+test('clipboard IPC awaits modern asynchronous Electron methods and preserves text', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  const start = source.indexOf("  ipcMain.handle('ailinux-helper:clipboard-read'");
+  const end = source.indexOf("  ipcMain.handle('ailinux-helper:device-info'", start);
+  const handlers = {};
+  const deviceShare = { clipboardRead: true, clipboardWrite: true };
+  let content = 'A\nB ä';
+  const clipboard = { readText: async () => content, writeText: async value => { content = value; } };
+  const ctx = { ipcMain: { handle: (name, fn) => { handlers[name] = fn; } }, clipboard, deviceShare, assertTrustedIpc() {}, process, Buffer };
+  vm.runInNewContext(source.slice(start, end), ctx);
+  assert.equal(await handlers['ailinux-helper:clipboard-read']({}), 'A\nB ä');
+  await handlers['ailinux-helper:clipboard-write']({}, 'new\ntext');
+  assert.equal(await handlers['ailinux-helper:clipboard-read']({}), 'new\ntext');
+  deviceShare.clipboardRead = false;
+  await assert.rejects(handlers['ailinux-helper:clipboard-read']({}), /not shared/);
+});
+
+
+test('new display selection waits for a new frame and ignores old capture failure', async () => {
+  const filename = path.join(__dirname, '../live_vision.js');
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module: mod, exports: mod.exports, require: name => name === 'electron' ? {} : require(name), process, Buffer, Date, setTimeout, clearTimeout }, { filename });
+  const vision = new mod.exports.DesktopLiveVision({ desktopCapturer: {}, screen: { getPrimaryDisplay: () => ({ size: { width: 1920, height: 1080 } }) } });
+  const calls = [];
+  vision._schedule = () => {};
+  vision._captureFrame = generation => new Promise((resolve, reject) => calls.push({ generation, resolve, reject }));
+  const old = vision.start(); const oldFailure = assert.rejects(old, /old capture/);
+  vision.revoke();
+  const current = vision.start();
+  assert.equal(calls.length, 2);
+  calls[0].reject(new Error('old capture'));
+  await oldFailure;
+  assert.equal(vision.active, true);
+  assert.equal(vision.captureBusy, true);
+  vision.frame = { timestamp_ms: Date.now(), data: 'new frame' };
+  calls[1].resolve(vision.frame);
+  assert.equal((await current).capture_ready, true);
+  assert.equal(vision.captureBusy, false);
+  assert.equal(vision.frame.data, 'new frame');
+  vision.revoke();
+});
