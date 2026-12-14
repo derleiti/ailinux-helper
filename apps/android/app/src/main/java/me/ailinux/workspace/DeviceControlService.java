@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.content.Intent;
 import android.os.Build;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.app.KeyguardManager;
 import android.media.AudioManager;
 import android.content.Context;
@@ -639,32 +640,65 @@ public final class DeviceControlService extends AccessibilityService {
 
     static long currentEventId() { return accessibilityEventId; }
 
-    static JSONObject sceneAfterInteraction(long previousEventId, long maxWaitMs) throws Exception {
+    static long currentSceneRevision() {
+        DeviceControlService service = active;
+        if (service != null) {
+            AccessibilityNodeInfo root = service.getRootInActiveWindow();
+            if (root != null) {
+                try { return sceneRevision.observe(root.getWindowId(), String.valueOf(root.getPackageName())); }
+                finally { root.recycle(); }
+            }
+        }
+        // Losing the active window invalidates old target IDs.
+        sceneRevision.observe(-1, "");
+        return sceneRevision.current();
+    }
+
+    static JSONObject sceneAfterInteraction(long previousRevision, long maxWaitMs) throws Exception {
         long wait = Math.max(0L, Math.min(500L, maxWaitMs));
-        long deadline = System.currentTimeMillis() + wait;
-        long lastSeen = accessibilityEventId;
-        long stableSince = System.currentTimeMillis();
-        while (System.currentTimeMillis() < deadline) {
-            long current = accessibilityEventId;
+        long started = SystemClock.elapsedRealtime();
+        long deadline = started + wait;
+        long lastSeen = sceneRevision.current();
+        long stableSince = started;
+        boolean quietAfterChange = false;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            long now = SystemClock.elapsedRealtime();
+            long current = sceneRevision.current();
             if (current != lastSeen) {
                 lastSeen = current;
-                stableSince = System.currentTimeMillis();
+                stableSince = now;
             }
-            if (current != previousEventId && System.currentTimeMillis() - stableSince >= 35L) break;
-            Thread.sleep(10L);
+            if (current != previousRevision && now - stableSince >= 65L) {
+                quietAfterChange = true;
+                break;
+            }
+            Thread.sleep(Math.min(15L, Math.max(1L, deadline - now)));
         }
-        return scene();
+        JSONObject observed = scene();
+        long revision = observed.optLong("scene_revision", -1L);
+        boolean changed = revision >= 0 && revision != previousRevision;
+        boolean coherent = observed.optBoolean("active_window", false) && !observed.optBoolean("scene_changed", true);
+        String status = !coherent ? "unavailable_or_changing"
+                : !changed ? "no_relevant_change_observed"
+                : quietAfterChange && revision == lastSeen ? "change_observed_quiet"
+                : "change_observed_pending";
+        return observed.put("before_scene_revision", previousRevision)
+                .put("observation_wait_ms", SystemClock.elapsedRealtime() - started)
+                .put("observation_status", status)
+                .put("outcome_verified", false);
     }
 
     static JSONObject scene() throws Exception {
         DeviceControlService service = active;
-        JSONObject out = new JSONObject().put("available", service != null).put("event_id", accessibilityEventId);
+        long sampled = SystemClock.elapsedRealtime();
+        JSONObject out = new JSONObject().put("available", service != null).put("event_id", accessibilityEventId)
+                .put("sampled_at_ms", System.currentTimeMillis());
         if (service == null) return out;
         JSONObject display = screenState(service);
         out.put("interactive", display.optBoolean("interactive", true));
         out.put("keyguard_locked", display.optBoolean("keyguard_locked", false));
         AccessibilityNodeInfo root = service.getRootInActiveWindow();
-        if (root == null) return out.put("active_window", false);
+        if (root == null) { sceneRevision.observe(-1, ""); return out.put("active_window", false); }
         try {
             CharSequence pkg = root.getPackageName();
             out.put("active_window", true).put("package", pkg == null ? "" : pkg.toString());
@@ -672,7 +706,8 @@ public final class DeviceControlService extends AccessibilityService {
             JSONArray elements = new JSONArray();
             collectScene(root, "0", null, elements, 0, 220, revision);
             return out.put("elements", elements).put("count", elements.length())
-                    .put("scene_revision", revision).put("scene_changed", revision != sceneRevision.current());
+                    .put("scene_revision", revision).put("scene_changed", revision != sceneRevision.current())
+                    .put("collection_ms", SystemClock.elapsedRealtime() - sampled);
         } finally {
             root.recycle();
         }
@@ -973,6 +1008,12 @@ public final class DeviceControlService extends AccessibilityService {
         switch (event.getEventType()) {
             case AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED:
             case AccessibilityEvent.TYPE_WINDOWS_CHANGED:
+                // Observe actual active window, not the package that merely sent
+                // a notification/window event. A real foreground transition
+                // still invalidates IDs even if no remote observation occurs.
+                currentSceneRevision();
+                sceneRevision.mutation(event.getWindowId(), event.getPackageName() == null ? null : event.getPackageName().toString());
+                break;
             case AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED:
             case AccessibilityEvent.TYPE_VIEW_SCROLLED:
             case AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED:
