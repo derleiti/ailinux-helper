@@ -289,14 +289,79 @@ function detachedLaunch(file, args = []) {
 
 function escapeApple(value) { return String(value || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"'); }
 
+// Read freedesktop launcher metadata, never expose Exec or process command lines.
+// XDG_DATA_HOME entries override the same desktop ID in system directories.
+function linuxLauncherEntries(env = process.env) {
+  const bases = [env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), ...(env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':')];
+  const desktops = String(env.XDG_CURRENT_DESKTOP || '').split(':').filter(Boolean);
+  const seen = new Set(), apps = [];
+  let visited = 0;
+  function scan(base, rel = '', depth = 0) {
+    if (depth > 4 || visited >= 6000) return;
+    let entries;
+    try { entries = fs.readdirSync(path.join(base, rel), { withFileTypes: true }); } catch { return; }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (++visited > 6000) return;
+      const sub = path.join(rel, entry.name);
+      if (entry.isDirectory()) { scan(base, sub, depth + 1); continue; }
+      if (!entry.isFile() || !entry.name.endsWith('.desktop')) continue;
+      const id = sub.split(path.sep).join('-');
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const file = path.join(base, sub);
+      let text;
+      try {
+        if (fs.statSync(file).size > 262144) continue;
+        text = fs.readFileSync(file, 'utf8');
+      } catch { continue; }
+      const fields = Object.create(null);
+      let inDesktopEntry = false;
+      for (const line of text.split(/\r?\n/)) {
+        if (/^\s*\[/.test(line)) {
+          if (inDesktopEntry) break;
+          inDesktopEntry = line.trim() === '[Desktop Entry]';
+          continue;
+        }
+        if (!inDesktopEntry || line.startsWith('#')) continue;
+        const split = line.indexOf('=');
+        if (split > 0) fields[line.slice(0, split)] = line.slice(split + 1);
+      }
+      if (fields.Type !== 'Application' || fields.Hidden === 'true' || fields.NoDisplay === 'true' || !fields.Name) continue;
+      if (fields.TryExec && !which(fields.TryExec)) continue;
+      const only = (fields.OnlyShowIn || '').split(';').filter(Boolean);
+      const excluded = (fields.NotShowIn || '').split(';').filter(Boolean);
+      if (only.length && !desktops.some(d => only.includes(d))) continue;
+      if (desktops.some(d => excluded.includes(d))) continue;
+      apps.push({ app: fields.Name.slice(0, 256), package: id, desktop_id: id, file });
+    }
+  }
+  for (const base of bases) if (path.isAbsolute(base)) scan(path.join(base, 'applications'));
+  return apps.sort((a, b) => a.app.localeCompare(b.app) || a.desktop_id.localeCompare(b.desktop_id));
+}
+
 async function appOps(args = {}) {
   const action = String(args.action || 'list').toLowerCase();
   const appName = String(args.app || '').trim();
   if (!['list', 'launch', 'focus', 'close'].includes(action)) throw new Error('unsupported app action');
+  if (action === 'list' && process.platform === 'linux') {
+    const query = cleanQuery(args.query || args.app);
+    const entries = linuxLauncherEntries().filter(item => !query || (item.app + ' ' + item.desktop_id).toLowerCase().includes(query));
+    const apps = entries.slice(0, parseLimit(args.limit, 200)).map(({ file, ...item }) => item);
+    return { ok: true, apps, count: apps.length, scope: 'visible_launchers', truncated: entries.length > apps.length };
+  }
   if (action === 'list') return processOps({ action: 'list', query: args.query || '', limit: args.limit || 100 });
   if (!appName || appName.length > 512 || /[\r\n\0]/.test(appName)) throw new Error('invalid app');
   if (action === 'launch') {
     if (process.platform === 'darwin') return run(which('open') || 'open', ['-a', appName, ...(Array.isArray(args.args) && args.args.length ? ['--args', ...args.args.slice(0, 64)] : [])]);
+    if (process.platform === 'linux' && appName.endsWith('.desktop')) {
+      const entry = linuxLauncherEntries().find(item => item.desktop_id === appName);
+      if (!entry) return { ok: false, error: 'visible desktop launcher not found', app: appName };
+      const gio = which('gio');
+      if (!gio) return { ok: false, error: 'GIO desktop launcher unavailable', app: appName };
+      const launched = await run(gio, ['launch', entry.file, ...(Array.isArray(args.args) ? args.args.slice(0, 64) : [])]);
+      return { ok: launched.ok, app: entry.app, package: entry.desktop_id, request_submitted: launched.ok, foreground_verified: false, error: launched.error };
+    }
     return detachedLaunch(appName, Array.isArray(args.args) ? args.args.slice(0, 64) : []);
   }
   if (process.platform === 'darwin') {
@@ -418,4 +483,4 @@ async function computerInput(args = {}) {
   return run(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script, String(x), String(y), action, String(Math.trunc(Number(args.delta_y || 0)))]);
 }
 
-module.exports = { which, run, capabilities, processOps, serviceOps, appOps, windowOps, computerInput, windowAdapter, inputAdapter, linuxSessionType, linuxWaylandSession, portalInputAvailable };
+module.exports = { which, run, capabilities, processOps, serviceOps, appOps, windowOps, computerInput, windowAdapter, inputAdapter, linuxSessionType, linuxWaylandSession, portalInputAvailable, linuxLauncherEntries };
