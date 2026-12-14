@@ -1,6 +1,6 @@
 # AILinux Workspace for Android
 
-> Release target: **2.91.1** (phone/desktop), **2.91.1-rc.1** (Quest/TV; hardware validation pending). This Android executor is part of **AILinux Helper**; new branding/protocol references should use `ailinux-helper://` while legacy `ailinux-workspace://` compatibility remains supported. Production release signing is performed with the AILinux signing identity outside Git.
+> Release target: **2.91.2** (all editions; early stable, Quest/TV hardware limitations apply). This Android executor is part of **AILinux Helper**; new branding/protocol references should use `ailinux-helper://` while legacy `ailinux-workspace://` compatibility remains supported. Production release signing is performed with the AILinux signing identity outside Git.
 
 Native Android companion for `https://api.ailinux.me/v1/mcp`.
 

@@ -786,6 +786,7 @@ test('Quest HID uses canonical native grants and never assumes accessibility or 
   const refresh=protocol.slice(protocol.indexOf('synchronized void refreshQuestCapabilities()'),protocol.indexOf('private static java.util.Set<String> capabilitySet'));
   assert.match(refresh,/!resumedSocket\|\|!protocolConnected\|\|!pairedLeaseAcknowledged/);
   assert.match(refresh,/shareDirty=true/);
+  assert.match(refresh,/if\(questShare\.grantsChanged\([^\n]+\)\)shareRevision\+\+/);
   assert.doesNotMatch(refresh,/requestNewId|createPairTicket|startNewPairing|resumeExistingTransport/);
   assert.match(service,/if\(activeQuestClient==target\)target\.refreshQuestCapabilities\(\)/);
   assert.match(hid,/changed\("active; both virtual input devices verified"\)/);

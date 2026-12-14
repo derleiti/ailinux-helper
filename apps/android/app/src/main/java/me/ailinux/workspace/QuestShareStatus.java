@@ -12,6 +12,11 @@ final class QuestShareStatus {
     private boolean attached, pending;
     private long announcedAt = -1L;
 
+    static boolean grantsChanged(boolean access, boolean hid, boolean display, boolean app,
+                                 boolean previousAccess, boolean previousHid, boolean previousDisplay, boolean previousApp) {
+        return access!=previousAccess || hid!=previousHid || display!=previousDisplay || app!=previousApp;
+    }
+
     synchronized void reset() {
         sent=Collections.emptySet(); confirmed=null; attached=false;
         pending=false; announcedAt=-1L;

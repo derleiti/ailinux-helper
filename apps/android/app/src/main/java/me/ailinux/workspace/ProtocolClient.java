@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 final class ProtocolClient extends WebSocketListener {
     interface Listener { void onState(String state); void onResumeToken(String token); void onPairCode(String code); }
-    static final String VERSION="2.91.1";
+    static final String VERSION="2.91.2";
     static final String BASE="https://api.ailinux.me";
     private static final String TAG="AILinuxWorkspace";
     private final Context context; private final StateStore state; private final Listener listener;
@@ -52,8 +52,9 @@ final class ProtocolClient extends WebSocketListener {
     }
     synchronized void refreshQuestCapabilities(){
         if(!isQuest()||stopped.get()||!resumedSocket||!protocolConnected||!pairedLeaseAcknowledged)return;
-        // Never rotate or resume the transport for a local capability change.
-        shareRevision++;
+        // A same-lease reannouncement must not invalidate accepted work.
+        // Actual readiness changes still invalidate the previous revision.
+        if(questShare.grantsChanged(state.computerControl()&&DeviceControlService.isReady(),hidReady(),displayReady(),QuestAppRuntime.isGranted(context),advertisedDeviceControlReady,advertisedHidReady,advertisedDisplayReady,advertisedQuestAppGrant))shareRevision++;
         shareDirty=true;
         try{applyShareUpdate();}
         catch(Exception e){closeTransport(false);scheduleReconnect("Quest capability update failed");}
