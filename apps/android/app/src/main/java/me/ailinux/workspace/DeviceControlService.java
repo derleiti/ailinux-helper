@@ -26,8 +26,8 @@ import java.util.concurrent.TimeUnit;
 public final class DeviceControlService extends AccessibilityService {
     private static volatile DeviceControlService active;
     private static volatile long accessibilityEventId = 0L;
-    // Window/tree mutations, not focus-only events, invalidate semantic targets.
-    private static volatile long sceneRevision = 0L;
+    // Use a process-specific starting revision so IDs cannot survive a helper restart.
+    private static final ActiveSceneRevision sceneRevision = new ActiveSceneRevision(new java.security.SecureRandom().nextLong() & Long.MAX_VALUE);
     private AccessibilityNodeInfo navigationAccessibilityTarget;
 
 
@@ -668,11 +668,11 @@ public final class DeviceControlService extends AccessibilityService {
         try {
             CharSequence pkg = root.getPackageName();
             out.put("active_window", true).put("package", pkg == null ? "" : pkg.toString());
-            long revision = sceneRevision;
+            long revision = sceneRevision.observe(root.getWindowId(), String.valueOf(root.getPackageName()));
             JSONArray elements = new JSONArray();
             collectScene(root, "0", null, elements, 0, 220, revision);
             return out.put("elements", elements).put("count", elements.length())
-                    .put("scene_revision", revision).put("scene_changed", revision != sceneRevision);
+                    .put("scene_revision", revision).put("scene_changed", revision != sceneRevision.current());
         } finally {
             root.recycle();
         }
@@ -689,8 +689,8 @@ public final class DeviceControlService extends AccessibilityService {
         try { viewId = node.getViewIdResourceName(); } catch (Exception ignored) { }
         boolean meaningful = node.isClickable() || node.isEditable() || node.isScrollable() || node.isFocusable() ||
                 (text != null && text.length() > 0) || (desc != null && desc.length() > 0);
-        String identity = nodeIdentity(node, path, revision);
-        if (meaningful) {
+        String identity = nodeIdentity(node, path, revision, parentId);
+        if (meaningful && node.isVisibleToUser() && !bounds.isEmpty()) {
             JSONObject item = new JSONObject()
                     .put("target_id", identity)
                     .put("parent_target_id", parentId == null ? JSONObject.NULL : parentId)
@@ -718,29 +718,47 @@ public final class DeviceControlService extends AccessibilityService {
         }
     }
 
-    private static String nodeIdentity(AccessibilityNodeInfo node, String path, long revision) {
+    private static String nodeIdentity(AccessibilityNodeInfo node, String path, long revision, String parentId) {
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         return SceneTargetIdentity.create(path, revision, String.valueOf(node.getWindowId()),
                 String.valueOf(node.getPackageName()), String.valueOf(node.getViewIdResourceName()),
                 String.valueOf(node.getClassName()), node.isPassword() ? "" : String.valueOf(node.getText()),
-                String.valueOf(node.getContentDescription()), bounds.flattenToString());
+                String.valueOf(node.getContentDescription()), bounds.flattenToString(),
+                String.valueOf(parentId), String.valueOf(node.isEnabled()), String.valueOf(node.isVisibleToUser()),
+                String.valueOf(node.isChecked()), String.valueOf(node.isSelected()), String.valueOf(node.getChildCount()));
     }
 
     private static AccessibilityNodeInfo resolveVerifiedTarget(AccessibilityNodeInfo root, String targetId) {
-        long revision = sceneRevision;
+        long revision = sceneRevision.observe(root.getWindowId(), String.valueOf(root.getPackageName()));
         String path = SceneTargetIdentity.pathForRevision(targetId, revision);
-        AccessibilityNodeInfo target = resolvePath(root, path);
-        if (target == null) throw new IllegalStateException("target is no longer present; observe the current scene again");
-        Rect bounds = new Rect();
-        target.getBoundsInScreen(bounds);
-        boolean valid = target.isEnabled() && target.isVisibleToUser() && !bounds.isEmpty()
-                && targetId.equals(nodeIdentity(target, path, revision)) && sceneRevision == revision;
-        if (!valid) {
-            if (target != root) target.recycle();
-            throw new IllegalStateException("target identity changed or is not visible; observe the current scene again");
+        String[] parts = path.split("\\.");
+        AccessibilityNodeInfo current = root;
+        boolean accepted = false;
+        try {
+            String prefix = "0";
+            String identity = nodeIdentity(root, prefix, revision, null);
+            for (int i = 1; i < parts.length; i++) {
+                int index = Integer.parseInt(parts[i]);
+                if (index >= current.getChildCount())
+                    throw new IllegalStateException("target path changed; observe current scene");
+                AccessibilityNodeInfo child = current.getChild(index);
+                if (child == null) throw new IllegalStateException("target path changed; observe current scene");
+                if (current != root) current.recycle();
+                current = child;
+                prefix += "." + index;
+                identity = nodeIdentity(current, prefix, revision, identity);
+            }
+            Rect bounds = new Rect();
+            current.getBoundsInScreen(bounds);
+            if (!current.isEnabled() || !current.isVisibleToUser() || bounds.isEmpty()
+                    || !targetId.equals(identity) || sceneRevision.current() != revision)
+                throw new IllegalStateException("target identity changed or is not visible; observe the current scene again");
+            accepted = true;
+            return current;
+        } finally {
+            if (!accepted && current != root) current.recycle();
         }
-        return target;
     }
 
     private JSONObject invokeTarget(String targetId) throws Exception {
@@ -923,7 +941,7 @@ public final class DeviceControlService extends AccessibilityService {
         } catch (Exception ignored) { }
     }
 
-    @Override protected void onServiceConnected() { sceneRevision++; active = this; rebindWorkspaceShare(); }
+    @Override protected void onServiceConnected() { sceneRevision.reset(); active = this; rebindWorkspaceShare(); }
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         accessibilityEventId++;
         switch (event.getEventType()) {
@@ -932,11 +950,11 @@ public final class DeviceControlService extends AccessibilityService {
             case AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED:
             case AccessibilityEvent.TYPE_VIEW_SCROLLED:
             case AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED:
-                sceneRevision++;
+                sceneRevision.mutation(event.getWindowId(), event.getPackageName() == null ? null : event.getPackageName().toString());
                 break;
             default: break;
         }
     }
     @Override public void onInterrupt() { }
-    @Override public void onDestroy() { clearNavigationTarget(); if (active == this) active = null; rebindWorkspaceShare(); super.onDestroy(); }
+    @Override public void onDestroy() { clearNavigationTarget(); if (active == this) { sceneRevision.reset(); active = null; } rebindWorkspaceShare(); super.onDestroy(); }
 }
