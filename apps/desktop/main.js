@@ -449,9 +449,22 @@ function registerHelperIpc() {
       computerControlConfirmed = true;
       helperLog('computer_control_confirmed', { adapter: portableRuntime.inputAdapter() });
     }
-    const payload = args && typeof args === 'object' ? args : {};
+    const payload = args && typeof args === 'object' ? { ...args } : {};
+    // The mapping is derived from local capture metadata, never trusted from
+    // remote tool arguments. A selected window/ambiguous monitor cannot drive
+    // global Wayland coordinates.
+    delete payload._portal_mapping;
+    if (portableRuntime.inputAdapter() === 'xdg-remote-desktop-portal') {
+      const mapping = deviceShare.screenObserve ? liveVision?.portalMapping() : null;
+      if (mapping) payload._portal_mapping = mapping;
+      if (['click','double_click','move','swipe'].includes(String(payload.action || '').toLowerCase()) && !mapping)
+        throw new Error('Wayland absolute input requires a fresh, uniquely identified locally selected monitor');
+    }
+    const dispatchedAt = Date.now();
     try {
       const result = await portableRuntime.computerInput(payload);
+      if (!deviceShare.computerControl || generation !== deviceSessionGeneration) throw new Error('device session changed during input; outcome unverified');
+      if (result && typeof result === 'object') { result.adapter_roundtrip_ms = Date.now() - dispatchedAt; result.outcome_verified = false; }
       helperLog('computer_input', { action: String(payload.action || ''), ok: result?.ok !== false, adapter: result?.adapter || portableRuntime.inputAdapter() });
       liveVision?.noteInteraction();
       return result;
@@ -463,6 +476,9 @@ function registerHelperIpc() {
   ipcMain.handle('ailinux-helper:ui-vision-select', async (event) => {
     assertTrustedIpc(event);
     if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
+    deviceSessionGeneration++;
+    computerControlConfirmed = false;
+    portableRuntime.stopPortalInput();
     liveVision.revoke();
     return liveVision.start({});
   });
@@ -833,6 +849,15 @@ if (!gotLock) {
     pendingDeepLink = acceptDeepLink(deepLinkFromArgv(process.argv)) || pendingDeepLink;
     loadDeviceShare();
     registerHelperIpc();
+    // Display topology changes invalidate cached capture geometry and any
+    // paired portal stream. New local selection is required.
+    const invalidateDisplayMapping = () => {
+      deviceSessionGeneration++;
+      computerControlConfirmed = false;
+      portableRuntime.stopPortalInput();
+      liveVision?.revoke();
+    };
+    for (const name of ['display-added','display-removed','display-metrics-changed']) screen.on(name, invalidateDisplayMapping);
     powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
     createWindow();
     if (!loomUnified) createTray();
