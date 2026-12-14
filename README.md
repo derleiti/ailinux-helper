@@ -4,7 +4,7 @@
 
 **Current published release: 2.91.3** · Android · Linux · Windows · macOS · Browser/PWA fallback.
 
-**Unified Early Stable 2.91.3** is the bare-metal follow-up; see issue #21 for hardware acceptance.
+**Development candidate 2.91.4** addresses hardware regressions from issue #21; implementation and release gates are tracked in issue #23. Published downloads remain 2.91.3 until promotion.
 
 AILinux Helper is the endpoint companion for TriForce and Loom. It exposes only the local capabilities a user explicitly shares and keeps device execution separate from the remote control plane.
 
