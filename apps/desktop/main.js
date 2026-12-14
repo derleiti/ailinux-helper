@@ -245,6 +245,7 @@ function registerHelperIpc() {
     const adapters = portableRuntime.capabilities();
     const capabilities = {
       platform: PLATFORM_LABEL,
+      helper_version: app.getVersion(),
       clipboard_read: deviceShare.clipboardRead,
       clipboard_write: deviceShare.clipboardWrite,
       computer_screenshot: deviceShare.screenObserve,
@@ -350,7 +351,20 @@ function registerHelperIpc() {
   ipcMain.handle('ailinux-helper:clipboard-read', (event) => {
     assertTrustedIpc(event);
     if (!deviceShare.clipboardRead) throw new Error('clipboard read is not shared');
-    return { text: clipboard.readText() };
+    // Keep only structured-clone-safe UTF-8 text across IPC. On Linux some
+    // Wayland clipboard owners expose a text MIME buffer rather than readText.
+    try {
+      return { text: String(clipboard.readText() ?? '') };
+    } catch (error) {
+      if (process.platform !== 'linux') throw error;
+      const formats = clipboard.availableFormats();
+      for (const format of ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain']) {
+        if (!formats.includes(format)) continue;
+        const buffer = clipboard.readBuffer(format);
+        if (Buffer.isBuffer(buffer)) return { text: buffer.toString('utf8') };
+      }
+      throw new Error('Clipboard text could not be read: ' + String(error?.message || error));
+    }
   });
   ipcMain.handle('ailinux-helper:clipboard-write', (event, text) => {
     assertTrustedIpc(event);
@@ -412,6 +426,7 @@ function registerHelperIpc() {
         'After this one-time confirmation, bounded AI input calls are allowed until computer control is disabled or the Helper exits. Wayland may show an additional system Remote Desktop permission dialog.'
       );
       if (!allowed) return { ok: false, error: 'cancelled by user' };
+      if (!deviceShare.computerControl) throw new Error('computer control was revoked while awaiting confirmation');
       computerControlConfirmed = true;
       helperLog('computer_control_confirmed', { adapter: portableRuntime.inputAdapter() });
     }
@@ -683,9 +698,9 @@ function createWindow() {
   configureSession(ses);
 
   window = new BrowserWindow({
-    width: 980,
-    height: 820,
-    minWidth: 720,
+    width: process.platform === 'linux' ? 510 : 980,
+    height: process.platform === 'linux' ? 790 : 820,
+    minWidth: process.platform === 'linux' ? 360 : 720,
     minHeight: 560,
     show: false,
     title: `${APP_NAME} · ${PLATFORM_LABEL}`,
