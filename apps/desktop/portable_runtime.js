@@ -273,10 +273,18 @@ async function serviceOps(args = {}) {
 }
 
 function detachedLaunch(file, args = []) {
-  try {
-    const child = spawn(file, args.map((v) => String(v)), { detached: true, stdio: 'ignore', windowsHide: true });
-    child.unref(); return { ok: true, pid: child.pid || null, app: file };
-  } catch (error) { return { ok: false, error: String(error.message || error), app: file }; }
+  return new Promise((resolve) => {
+    try {
+      const child = spawn(file, args.map((v) => String(v)), { detached: true, stdio: 'ignore', windowsHide: true });
+      // spawn() can return a ChildProcess before an asynchronous ENOENT.
+      // Keep the error handler attached even after the initial result.
+      child.on('error', (error) => resolve({ ok: false, error: String(error.message || error), app: file }));
+      child.once('spawn', () => {
+        child.unref();
+        resolve({ ok: true, pid: child.pid || null, app: file, request_submitted: true, foreground_verified: false });
+      });
+    } catch (error) { resolve({ ok: false, error: String(error.message || error), app: file }); }
+  });
 }
 
 function escapeApple(value) { return String(value || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"'); }
@@ -364,6 +372,10 @@ async function windowOps(args = {}) {
 const KEY_MAP_MAC = { enter: 36, return: 36, escape: 53, esc: 53, tab: 48, space: 49, backspace: 51, delete: 117, up: 126, down: 125, left: 123, right: 124 };
 async function computerInput(args = {}) {
   const action = String(args.action || '').toLowerCase();
+  if (action === 'swipe') {
+    if (process.platform !== 'linux' || linuxInputAdapter() !== 'xdg-remote-desktop-portal') throw new Error('drag is not supported by this desktop input adapter');
+    return portalComputerInput(args);
+  }
   if (!['click', 'double_click', 'move', 'scroll', 'type', 'key'].includes(action)) throw new Error('unsupported input action');
   if (process.platform === 'linux') {
     if (linuxInputAdapter() === 'xdg-remote-desktop-portal') return portalComputerInput(args);
