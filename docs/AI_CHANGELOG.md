@@ -1,3 +1,10 @@
+## 2026-12-14 — AILinux Helper 2.91.2 unified early-stable preparation
+
+- One version for desktop, phone, TV, Quest and WebMCP; Android versionCode 59.
+- Tagged builds stage draft releases until the complete signed and verified matrix is ready.
+- Public manifest remains at the last verified release until promotion.
+- Quest/TV hardware limitations remain documented; package version does not imply full hardware acceptance.
+
 ## 2026-12-13 — AILinux Helper 2.91.1 release candidate matrix
 
 - Phone and desktop: 2.91.1. Quest/TV: 2.91.1-rc.1, Android versionCode 58.

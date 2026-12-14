@@ -46,23 +46,15 @@ class ReleaseManifestTest(unittest.TestCase):
             self.assertEqual(spec['size'], len(data))
             self.assertEqual(spec['sha256'], hashlib.sha256(data).hexdigest())
 
-    def test_mixed_release_keeps_quest_and_tv_rc_versions(self):
+    def test_mixed_release_is_rejected(self):
         preview = self.version + "-rc.1"
         for platform in ("android-quest", "android-tv"):
             template = module.ARTIFACTS[platform][0]
             (self.artifacts / template.format(v=self.version)).rename(
                 self.artifacts / template.format(v=preview))
-        result = subprocess.run([sys.executable, str(SCRIPT), '--version', self.version,
-            '--android-preview-version', preview, '--release-dir', str(self.artifacts),
-            '--repo-root', str(self.root), '--output', str(self.output)],
-            capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        manifest = json.loads(self.output.read_text())
-        self.assertEqual(manifest['helper_version'], self.version)
-        for platform in ('android-quest', 'android-tv'):
-            self.assertEqual(manifest['artifacts'][platform]['version'], preview)
-            self.assertIn(preview, manifest['artifacts'][platform]['filename'])
-        self.assertEqual(manifest['artifacts']['android']['version'], self.version)
+        result = self.generate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.output.exists())
 
     def test_missing_quest_cannot_replace_manifest(self):
         self.output.write_text('prior')
@@ -96,6 +88,22 @@ class CandidateVersionTest(unittest.TestCase):
         self.assertNotEqual(self.run_resolver(CANDIDATE_VERSION='9.9.9').returncode, 0)
         self.assertNotEqual(self.run_resolver(CANDIDATE_VERSION='invalid').returncode, 0)
         self.assertEqual(self.run_resolver(GITHUB_REF_TYPE='tag', GITHUB_REF_NAME='v'+expected).stdout.strip(), expected)
+
+    def test_all_source_editions_match_release_version(self):
+        root = SCRIPT.parents[1]
+        version = json.loads((root / 'apps/desktop/package.json').read_text())['version']
+        codes = set()
+        import re
+        for edition in ('app', 'tvapp', 'questapp'):
+            gradle = (root / 'apps/android' / edition / 'build.gradle').read_text()
+            self.assertEqual(re.search(r"versionName '([^']+)'", gradle).group(1), version)
+            codes.add(re.search(r'versionCode (\d+)', gradle).group(1))
+        self.assertEqual(len(codes), 1)
+        lock = json.loads((root / 'apps/desktop/package-lock.json').read_text())
+        self.assertEqual(lock['version'], version)
+        self.assertEqual(lock['packages']['']['version'], version)
+        self.assertIn('VERSION="' + version + '"', (root / 'apps/android/app/src/main/java/me/ailinux/workspace/ProtocolClient.java').read_text())
+        self.assertIn("EXECUTOR_VERSION='" + version + "-browser'", (root / 'apps/web/app.js').read_text())
 
     def test_normal_branch_artifacts_are_not_release_versions(self):
         self.assertEqual(self.run_resolver().stdout.strip(), '0.123.abcdef12')

@@ -30,8 +30,8 @@ android {
         applicationId 'me.ailinux.workspace.quest'
         minSdk 29
         targetSdk 35
-        versionCode 58
-        versionName '2.91.1-rc.1'
+        versionCode 59
+        versionName '2.91.2'
     }
 
     buildTypes {
