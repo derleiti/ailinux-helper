@@ -559,11 +559,23 @@ final class ProtocolClient extends WebSocketListener {
         JSONObject input=DeviceControlService.execute(args);
         input.put("device_dispatch_ms",android.os.SystemClock.elapsedRealtime()-inputStarted);
         if(screenCapture!=null&&screenCapture.isReady())screenCapture.noteInteraction();
-        if(observeAfter&&sessionActive.getAsBoolean()&&state.computerControl()){
-            JSONObject scene=DeviceControlService.sceneAfterInteraction(beforeRevision,args.optLong("observe_wait_ms",180));
-            if(!sessionActive.getAsBoolean()||!state.computerControl())throw new IllegalStateException("Share settings or connection changed during observation");
-            input.put("scene",scene).put("observation_status",scene.optString("observation_status")).put("outcome_verified",false);
+        if(observeAfter){
+            // Input has already been dispatched. Revocation or observation
+            // failure must not make it appear safe to replay this mutation.
+            input.put("observation_status","aborted_or_unavailable");
+            if(sessionActive.getAsBoolean()&&state.computerControl()){
+                try {
+                    JSONObject scene=DeviceControlService.sceneAfterInteraction(beforeRevision,args.optLong("observe_wait_ms",180));
+                    if(sessionActive.getAsBoolean()&&state.computerControl())
+                        input.put("scene",scene).put("observation_status",scene.optString("observation_status"));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (Exception observationError) {
+                    input.put("observation_status","observation_failed_after_dispatch");
+                }
+            }
         }
+        if(!input.has("outcome_verified"))input.put("outcome_verified",false);
         return input;case"app_ops":boolean fullControl=state.computerControl()&&DeviceControlService.isReady();boolean quest=HelperEdition.isQuest(context.getPackageName());if(quest&&!sessionActive.getAsBoolean())throw new IllegalStateException("Quest session changed");boolean questGrant=acceptedQuestGrant>=0;if(!QuestControlPolicy.appOpsReady(fullControl,questGrant))throw new IllegalStateException("device app control is not shared");JSONObject app=questGrant?QuestAppRuntime.execute(context,args,acceptedQuestGrant,sessionActive):AndroidAppOps.execute(context,args);if(screenCapture!=null&&screenCapture.isReady())screenCapture.noteInteraction();return app;default:SafWorkspace local=requireWorkspace(sessionActive);switch(tool){case"workspace_info":return local.info(capabilities());case"file_read":case"code_read":return local.read(args);case"file_tree":case"code_tree":return local.tree(args);case"code_search":return local.search(args,false);case"code_grep":return local.search(args,true);case"file_edit":return local.edit(args);case"directory_create":return local.createDir(args);case"workspace_clear":return local.clear(args);case"file_ops":return local.fileOps(args);case"code_edit":return local.codeEdit(args);default:throw new IllegalArgumentException("unsupported Android workspace tool: "+tool);}}}
     private JSONObject clipboardRead()throws Exception{if(!state.clipboardRead())throw new IllegalStateException("clipboard read is not shared");ClipboardManager cm=(ClipboardManager)context.getSystemService(Context.CLIPBOARD_SERVICE);if(cm==null||!cm.hasPrimaryClip()||cm.getPrimaryClip()==null||cm.getPrimaryClip().getItemCount()==0)return new JSONObject().put("text","");CharSequence value=cm.getPrimaryClip().getItemAt(0).coerceToText(context);String text=value==null?"":value.toString();if(text.length()>1024*1024)text=text.substring(0,1024*1024);return new JSONObject().put("text",text);}
     private JSONObject clipboardWrite(String text)throws Exception{if(!state.clipboardWrite())throw new IllegalStateException("clipboard write is not shared");String value=text==null?"":text;if(value.length()>1024*1024)value=value.substring(0,1024*1024);ClipboardManager cm=(ClipboardManager)context.getSystemService(Context.CLIPBOARD_SERVICE);if(cm==null)throw new IllegalStateException("clipboard service unavailable");cm.setPrimaryClip(ClipData.newPlainText("AILinux Helper",value));return new JSONObject().put("ok",true).put("bytes",value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length); }

@@ -294,3 +294,32 @@ test('portal mapping is local, fresh and unambiguous', () => {
   vision.frame.capture_surface='monitor';vision.frame.timestamp_ms=Date.now()-2000;
   assert.equal(vision.portalMapping(),null);
 });
+
+test('post-input revocation does not erase dispatch or a verified text result', () => {
+  const protocol=fs.readFileSync(path.join(__dirname,'../../android/app/src/main/java/me/ailinux/workspace/ProtocolClient.java'),'utf8');
+  const section=protocol.slice(protocol.indexOf('boolean observeAfter='),protocol.indexOf('return input;case"app_ops"'));
+  assert.match(section,/input\.put\("observation_status","aborted_or_unavailable"\)/);
+  assert.match(section,/if\(sessionActive\.getAsBoolean\(\)&&state\.computerControl\(\)\)\s*input\.put\("scene",scene\)/);
+  assert.match(section,/if\(!input\.has\("outcome_verified"\)\)input\.put\("outcome_verified",false\)/);
+  assert.doesNotMatch(section,/observation_status",scene\.optString\("observation_status"\)\)\.put\("outcome_verified"/);
+});
+
+test('native display selection is bound on every desktop platform', () => {
+  const source=fs.readFileSync(path.join(__dirname,'../../web/app.js'),'utf8');
+  assert.match(source,/const nativeDesktopHelper=Boolean\(nativeHelper&&window\.ailinuxNative\?\.host==='electron'\)/);
+  assert.match(source,/if\(nativeDesktopHelper\)\$\('nativeRuntimePanel'\)\?\.classList\.remove\('hidden'\)/);
+  assert.match(source,/if\(nativeDesktopHelper&&\$\('nativeVisionSelect'\)\)/);
+  assert.match(source,/async function refreshCompactRuntime\(\)\{\s*if\(!nativeDesktopHelper\)return/);
+});
+
+test('capture failure emits one state transition and clears stale frame', () => {
+  const filename=path.join(__dirname,'../live_vision.js'),mod={exports:{}};
+  vm.runInNewContext(fs.readFileSync(filename,'utf8'),{module:mod,exports:mod.exports,require:n=>n==='electron'?{}:require(n),process,Buffer,Date,setTimeout,clearTimeout},{filename});
+  const events=[];
+  const vision=new mod.exports.DesktopLiveVision({desktopCapturer:{},screen:{getPrimaryDisplay:()=>({size:{width:1920,height:1080}})},onEvent:(name,detail)=>events.push({name,detail})});
+  vision.active=true;vision.streamReady=true;vision.frame={timestamp_ms:Date.now()};
+  vision._failCapture(vision.captureGeneration,new Error('renderer unavailable'));
+  assert.equal(vision.active,false);assert.equal(vision.frame,null);
+  assert.equal(vision.status().capture_ready,false);
+  assert.equal(events.filter(x=>x.name==='capture_error').length,1);
+});

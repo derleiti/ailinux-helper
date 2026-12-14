@@ -35,6 +35,7 @@ KEYSYM = {
 dbus = GLib = bus = portal = None
 session_handle = None
 session_streams = []
+session_requested_screencast = False
 requested_mapping = None
 authorization_failed = False
 
@@ -178,11 +179,18 @@ def close_session(handle):
 
 
 def ensure_session():
-    global session_handle, session_streams, authorization_failed
+    global session_handle, session_streams, session_requested_screencast, authorization_failed
     if authorization_failed:
         raise PermissionError("portal session was rejected or lost; re-enable computer control locally")
     if session_handle:
-        return session_handle
+        if requested_mapping is None or session_requested_screencast:
+            return session_handle
+        # A keyboard-only session cannot acquire a ScreenCast stream in place.
+        # Upgrade once, with a new explicit OS permission prompt. Never repeat
+        # a dispatched mutation or loop on a denied/mismatched stream.
+        close_session(session_handle)
+        session_handle = None
+        session_streams = []
     pending = None
     try:
         result = request_call(
@@ -218,12 +226,14 @@ def ensure_session():
         # Publish only a fully authorized session. A denied SelectDevices or
         # Start must not leave a half-created global handle.
         session_streams = list(started.get("streams", []))
+        session_requested_screencast = requested_mapping is not None
         session_handle = pending
         return session_handle
     except BaseException:
         close_session(pending)
         session_handle = None
         session_streams = []
+        session_requested_screencast = False
         authorization_failed = True
         raise
 

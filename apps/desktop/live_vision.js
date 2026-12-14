@@ -75,11 +75,7 @@ class DesktopLiveVision {
       if (!frame || generation !== this.captureGeneration || !this.active)
         throw new Error('display selection changed or produced no frame');
     } catch (error) {
-      if (generation === this.captureGeneration) {
-        this.active = false;
-        this.lastError = captureErrorMessage(error, this.captureStage);
-        this._event('capture_error', { error: this.lastError, epoch: this.captureEpoch });
-      }
+      if (generation === this.captureGeneration && this.active) this._failCapture(generation, error);
       throw error;
     }
     if (generation !== this.captureGeneration) throw new Error('display grant revoked during capture start');
@@ -225,10 +221,7 @@ class DesktopLiveVision {
         // Never hammer the desktop portal after a revoked/cancelled capture.
         // The old implementation swallowed the error and scheduled another
         // getSources() immediately, creating the observed chooser loop.
-        if (generation !== this.captureGeneration) return;
-        this.lastError = captureErrorMessage(error, this.captureStage);
-        this.active = false;
-        this._event('capture_error', { error: this.lastError, stopped: true });
+        if (generation === this.captureGeneration && this.active) this._failCapture(generation, error);
         return;
       }
       if (generation === this.captureGeneration) this._schedule();
@@ -327,6 +320,19 @@ class DesktopLiveVision {
     return task;
   }
 
+  _failCapture(generation, error) {
+    if (generation !== this.captureGeneration) return;
+    this.streamReady = false;
+    this.captureErrors += 1;
+    this.lastError = captureErrorMessage(error, this.captureStage);
+    this.active = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.frame = null;
+    this.lastHash = '';
+    this._event('capture_error', { error: this.lastError, epoch: this.captureEpoch, stopped: true });
+  }
+
   async _captureFrame(generation) {
     const started = performance.now();
     try {
@@ -387,12 +393,7 @@ class DesktopLiveVision {
       };
       return this.frame;
     } catch (error) {
-      if (generation === this.captureGeneration) {
-        this.streamReady = false;
-        this.captureErrors += 1;
-        this.lastError = captureErrorMessage(error, this.captureStage);
-        this.active = false;
-      }
+      this._failCapture(generation, error);
       throw new Error(captureErrorMessage(error, this.captureStage));
     }
   }

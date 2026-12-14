@@ -168,4 +168,21 @@ class PortalAuthorizationTest(unittest.TestCase):
             close.assert_called_once_with("/session/test")
 
 
+    def test_keyboard_session_upgrades_once_with_local_screen_grant(self):
+        dbus = SimpleNamespace(Dictionary=lambda value, **_: value, String=str, UInt32=int, Boolean=bool, ObjectPath=str)
+        portal = SimpleNamespace(CreateSession=object(), SelectDevices=object(), Start=object())
+        cast = SimpleNamespace(SelectSources=object())
+        dbus.Interface = lambda *a: cast
+        bus = SimpleNamespace(get_object=lambda *a: object())
+        mapping = {"native_size": [1920,1080], "logical_size": [1920,1080], "position": [0,0]}
+        streams = [(42, {"source_type":1, "position":[0,0], "size":[1920,1080]})]
+        with patch.object(bridge,"dbus",dbus), patch.object(bridge,"bus",bus), patch.object(bridge,"portal",portal), patch.object(bridge,"requested_mapping",mapping), patch.object(bridge,"session_handle","/old"), patch.object(bridge,"session_requested_screencast",False), patch.object(bridge,"session_streams",[]), patch.object(bridge,"authorization_failed",False), patch.object(bridge,"close_session") as close, patch.object(bridge,"request_call",side_effect=[{"session_handle":"/new"},{},{},{"devices":3,"streams":streams}]) as call:
+            self.assertEqual(bridge.ensure_session(),"/new")
+            close.assert_called_once_with("/old")
+            self.assertEqual(bridge.ensure_session(),"/new")
+            self.assertEqual(call.call_count,4)
+            self.assertTrue(bridge.session_requested_screencast)
+            self.assertEqual(bridge.session_streams,streams)
+
+
 if __name__ == '__main__': unittest.main()

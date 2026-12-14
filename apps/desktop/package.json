@@ -32,6 +32,7 @@
       "service_runtime.js",
       "portable_runtime.js",
       "live_vision.js",
+      "bundled_web.js",
       "capture.html",
       "package.json",
       "design-tokens.json",
@@ -88,6 +89,11 @@
       "icon": "../../assets/desktop/icon-macos-1024.png"
     },
     "extraResources": [
+      {
+        "from": "../web",
+        "to": "webmcp",
+        "filter": ["index.html", "app.js", "styles.css", "pyodide-worker.js"]
+      },
       {
         "from": "../../assets/desktop/icon.png",
         "to": "icon.png"

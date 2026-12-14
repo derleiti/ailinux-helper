@@ -9,6 +9,7 @@ const dockerRuntime = require('./docker_runtime');
 const serviceRuntime = require('./service_runtime');
 const portableRuntime = require('./portable_runtime');
 const { DesktopLiveVision } = require('./live_vision');
+const { installBundledWeb } = require('./bundled_web');
 const bugReporter = require('./bug_reporter');
 const { installRestrictedDirectoryPolicy } = require('./file_picker_permissions');
 
@@ -764,6 +765,11 @@ function installNativeContextMenu(webContents) {
 
 function createWindow() {
   const ses = session.fromPartition(SESSION_PARTITION);
+  installBundledWeb(ses, {
+    origin: ALLOWED_ORIGIN,
+    root: app.isPackaged ? path.join(process.resourcesPath, 'webmcp') : path.join(__dirname, '../web'),
+    version: app.getVersion(),
+  });
   configureSession(ses);
 
   window = new BrowserWindow({

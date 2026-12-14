@@ -414,6 +414,7 @@ final class QuestHidSession {
         if (remote == null || !valid(s) || !sessionActive.getAsBoolean())
             throw new IllegalStateException("Virtual HID grant changed");
         long dispatchStarted = SystemClock.elapsedRealtime();
+        boolean reportSubmitted = true;
         switch (action) {
             case "move":
                 if (!supplied(args,"delta_x") && !supplied(args,"delta_y"))
@@ -428,7 +429,7 @@ final class QuestHidSession {
                 int heldButton=QuestHidCommand.button(args.optString("button","left"));
                 requireDispatch(s,sessionActive);
                 if("mouse_down".equals(action))remote.mouseDown(heldButton);
-                else remote.mouseUp(heldButton);
+                else reportSubmitted = remote.mouseUp(heldButton);
                 break;
             case "click": case "double_click":
                 int button = QuestHidCommand.button(args.optString("button","left"));
@@ -458,10 +459,10 @@ final class QuestHidSession {
         }
         long dispatchMs = SystemClock.elapsedRealtime() - dispatchStarted;
         s.heldButtons=remote.heldButtons();
-        BugReporter.log("quest_hid_input","action="+action+" submitted=true held_buttons="+s.heldButtons+" foreground_verified=false");
-        return new JSONObject().put("ok",true).put("input_submitted",true)
+        BugReporter.log("quest_hid_input","action="+action+" submitted="+reportSubmitted+" held_buttons="+s.heldButtons+" foreground_verified=false");
+        return new JSONObject().put("ok",true).put("input_submitted",reportSubmitted)
                 .put("backend","quest_shizuku_hid").put("action",action)
-                .put("hid_dispatch_ms",dispatchMs).put("report_submitted",true)
+                .put("hid_dispatch_ms",dispatchMs).put("report_submitted",reportSubmitted)
                 .put("visible_effect_verified",false)
                 .put("held_mouse_buttons",s.heldButtons)
                 .put("foreground_verified",false).put("next_observation","vision_observe");
