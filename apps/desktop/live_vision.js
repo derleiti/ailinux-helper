@@ -134,6 +134,19 @@ class DesktopLiveVision {
       reason: 'geometry match only; pointer mapping requires hardware verification' };
   }
 
+  portalMapping() {
+    const frame = this.frame;
+    if (!this.active || !this.streamReady || !frame || frame.capture_surface !== 'monitor' ||
+        Date.now() - frame.timestamp_ms > 1500) return null;
+    const candidate = this.displayMapping();
+    const bounds = candidate.logical_bounds;
+    if (!candidate.candidate_display_id || !bounds ||
+        ![bounds.x,bounds.y,bounds.width,bounds.height,frame.native_width,frame.native_height].every(Number.isInteger) ||
+        bounds.width <= 0 || bounds.height <= 0) return null;
+    return { position: [bounds.x,bounds.y], logical_size: [bounds.width,bounds.height],
+      native_size: [frame.native_width,frame.native_height] };
+  }
+
   status() {
     const now = Date.now();
     const primary = this.screen.getPrimaryDisplay();
@@ -164,6 +177,7 @@ class DesktopLiveVision {
       last_error: this.lastError || '',
       capture_errors: this.captureErrors,
       display_mapping: this.displayMapping(),
+      portal_mapping_candidate: Boolean(this.portalMapping()),
       scene: { available: false, adapter: process.platform, reason: process.platform === 'linux' ? 'request computer_observe for an optional AT-SPI scene' : 'native accessibility adapter unavailable' },
     };
   }
