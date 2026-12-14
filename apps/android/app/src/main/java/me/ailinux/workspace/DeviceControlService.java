@@ -27,7 +27,7 @@ public final class DeviceControlService extends AccessibilityService {
     private static volatile DeviceControlService active;
     private static volatile long accessibilityEventId = 0L;
     // Use a process-specific starting revision so IDs cannot survive a helper restart.
-    private static final ActiveSceneRevision sceneRevision = new ActiveSceneRevision(new java.security.SecureRandom().nextLong() & Long.MAX_VALUE);
+    private static final ActiveSceneRevision sceneRevision = new ActiveSceneRevision(new java.security.SecureRandom().nextLong() & ((1L << 48) - 1));
     private AccessibilityNodeInfo navigationAccessibilityTarget;
 
 
