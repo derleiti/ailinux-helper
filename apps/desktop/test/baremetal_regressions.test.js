@@ -269,3 +269,28 @@ test('native Vision cannot silently restart after stopping or losing local captu
   await handlers['ailinux-helper:vision-start']({},{});
   assert.equal(starts,1);
 });
+
+test('native portal unit suite runs as part of the Linux contract gate', t => {
+  if (process.platform !== 'linux') return;
+  const r = spawnSync('python3', [path.join(__dirname, 'portal_input_test.py')], {encoding:'utf8',timeout:15000});
+  if (r.error?.code === 'ENOENT') return t.skip('python3 not available');
+  assert.equal(r.status, 0, (r.stderr||'')+(r.stdout||'')+String(r.error||''));
+});
+
+test('portal mapping is local, fresh and unambiguous', () => {
+  const filename=path.join(__dirname,'../live_vision.js'),mod={exports:{}};
+  vm.runInNewContext(fs.readFileSync(filename,'utf8'),{module:mod,exports:mod.exports,require:n=>n==='electron'?{}:require(n),process,Buffer,Date,setTimeout,clearTimeout},{filename});
+  const display={id:1,size:{width:1280,height:720},scaleFactor:2,bounds:{x:-1280,y:0,width:1280,height:720}};
+  let displays=[display];
+  const vision=new mod.exports.DesktopLiveVision({desktopCapturer:{},screen:{getPrimaryDisplay:()=>display,getAllDisplays:()=>displays}});
+  vision.active=true;vision.streamReady=true;
+  vision.frame={timestamp_ms:Date.now(),native_width:2560,native_height:1440,capture_surface:'monitor'};
+  const valid=vision.portalMapping();
+  assert.deepEqual(JSON.parse(JSON.stringify(valid)),{position:[-1280,0],logical_size:[1280,720],native_size:[2560,1440]});
+  displays=[display,{...display,id:2,bounds:{...display.bounds,x:0}}];
+  assert.equal(vision.portalMapping(),null);
+  displays=[display];vision.frame.capture_surface='window';
+  assert.equal(vision.portalMapping(),null);
+  vision.frame.capture_surface='monitor';vision.frame.timestamp_ms=Date.now()-2000;
+  assert.equal(vision.portalMapping(),null);
+});
