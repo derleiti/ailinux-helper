@@ -50,10 +50,10 @@ final class ProtocolClient extends WebSocketListener {
     synchronized String questCapabilitySummary(){
         return questShare.summary(localInputReady())+"\nLocal capabilities: "+capabilities();
     }
-    synchronized void refreshQuestCapabilities(){
+    synchronized void refreshQuestCapabilities(boolean hidGrantChanged){
         if(!isQuest()||stopped.get()||!resumedSocket||!protocolConnected||!pairedLeaseAcknowledged)return;
-        // Never rotate or resume the transport for a local capability change.
-        shareRevision++;
+        // Reannouncing the same lease does not invalidate accepted tool calls.
+        if(hidGrantChanged)shareRevision++;
         shareDirty=true;
         try{applyShareUpdate();}
         catch(Exception e){closeTransport(false);scheduleReconnect("Quest capability update failed");}

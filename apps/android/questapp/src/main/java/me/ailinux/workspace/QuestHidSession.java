@@ -61,9 +61,9 @@ final class QuestHidSession {
     }
     private boolean eligible(){return blocker().isEmpty();}
 
-    private void changed(String reason) {
+    private void changed(String reason, boolean grantChanged) {
         BugReporter.log("quest_hid_state",reason);
-        WorkspaceService.refreshQuestCapabilities();
+        WorkspaceService.refreshQuestCapabilities(grantChanged);
     }
 
     synchronized void setTransportReady(boolean value) {
@@ -103,11 +103,12 @@ final class QuestHidSession {
         connection.invalidateConsent();
         Session s = current;
         if (s == null) return;
+        boolean wasActive = s.active;
         current = null;
         s.active = false;
         detail = reason;
         main.post(s::cleanup);
-        changed("revoked: "+reason);
+        changed("revoked: "+reason, wasActive);
     }
 
     private synchronized void revoke(Session expected, String reason) {
@@ -193,7 +194,7 @@ final class QuestHidSession {
         layout.addView(stop);
         Button refresh=new Button(activity);
         refresh.setText("Refresh capabilities (same lease)");
-        refresh.setOnClickListener(v->WorkspaceService.refreshQuestCapabilities());
+        refresh.setOnClickListener(v->WorkspaceService.refreshQuestCapabilities(false));
         layout.addView(refresh);
     }
 
@@ -283,7 +284,7 @@ final class QuestHidSession {
                     main.removeCallbacks(timeout);
                     active = true;
                     detail = "Virtual HID active; updating shared capabilities.";
-                    changed("active; both virtual input devices verified");
+                    changed("active; both virtual input devices verified", true);
                 });
             });
         }

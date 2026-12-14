@@ -208,10 +208,10 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
         releaseWakeLock();
         super.onDestroy();
     }
-    static void refreshQuestCapabilities(){
+    static void refreshQuestCapabilities(boolean hidGrantChanged){
         ProtocolClient target=activeQuestClient;
         if(target!=null)new Handler(Looper.getMainLooper()).post(()->{
-            if(activeQuestClient==target)target.refreshQuestCapabilities();
+            if(activeQuestClient==target)target.refreshQuestCapabilities(hidGrantChanged);
         });
     }
     static String questCapabilitySummary(){

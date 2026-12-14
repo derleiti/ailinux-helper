@@ -783,13 +783,17 @@ test('Quest HID uses canonical native grants and never assumes accessibility or 
   assert.doesNotMatch(protocol,/params\.put\("native",nativeProfile\)/);
   assert.match(protocol,/boolean control=accessibilityControl\|\|hidReady;/);
   assert.match(protocol,/questShare\.acknowledged\(resumedSocket&&!waiting,p\.optJSONArray\("capabilities"\)==null/);
-  const refresh=protocol.slice(protocol.indexOf('synchronized void refreshQuestCapabilities()'),protocol.indexOf('private static java.util.Set<String> capabilitySet'));
+  const refresh=protocol.slice(protocol.indexOf('synchronized void refreshQuestCapabilities('),protocol.indexOf('private static java.util.Set<String> capabilitySet'));
   assert.match(refresh,/!resumedSocket\|\|!protocolConnected\|\|!pairedLeaseAcknowledged/);
   assert.match(refresh,/shareDirty=true/);
   assert.doesNotMatch(refresh,/requestNewId|createPairTicket|startNewPairing|resumeExistingTransport/);
-  assert.match(service,/if\(activeQuestClient==target\)target\.refreshQuestCapabilities\(\)/);
-  assert.match(hid,/changed\("active; both virtual input devices verified"\)/);
-  assert.match(hid,/changed\("revoked: "\+reason\)/);
+  assert.match(refresh,/if\(hidGrantChanged\)shareRevision\+\+/);
+  assert.match(protocol,/synchronized void refreshShare\(\)\{\s*refreshWorkspace\(\);\s*shareRevision\+\+/);
+  assert.match(service,/if\(activeQuestClient==target\)target\.refreshQuestCapabilities\(hidGrantChanged\)/);
+  assert.match(hid,/refresh\.setOnClickListener\(v->WorkspaceService\.refreshQuestCapabilities\(false\)\)/);
+  assert.match(hid,/WorkspaceService\.refreshQuestCapabilities\(grantChanged\)/);
+  assert.match(hid,/changed\("active; both virtual input devices verified", true\)/);
+  assert.match(hid,/changed\("revoked: "\+reason, wasActive\)/);
   assert.match(hid,/foreground_verified=false/);
 });
 
