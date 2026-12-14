@@ -34,8 +34,12 @@ public final class DeviceControlService extends AccessibilityService {
         String action = args.optString("action", "").trim().toLowerCase(Locale.ROOT);
         switch (action) {
             case "tap": case "click":
+                // A supplied semantic target is authoritative. Never fall back to
+                // stale coordinates if invoking it fails.
+                String targetId = args.optString("target_id", "").trim();
+                if (!targetId.isEmpty()) return service.invokeTarget(targetId);
                 service.gesture(args, false);
-                return new JSONObject().put("ok", true).put("action", "tap");
+                return new JSONObject().put("ok", true).put("action", "tap").put("input_dispatched", true).put("outcome_verified", false);
             case "long_press":
                 service.longPress(args);
                 return new JSONObject().put("ok", true).put("action", action);
@@ -66,7 +70,7 @@ public final class DeviceControlService extends AccessibilityService {
 
     private JSONObject global(int action, String label) throws Exception {
         if (!performGlobalAction(action)) throw new IllegalStateException("Android rejected global action: " + label);
-        return new JSONObject().put("ok", true).put("action", label);
+        return new JSONObject().put("ok", true).put("action", label).put("input_dispatched", true).put("outcome_verified", false);
     }
 
     private JSONObject key(JSONArray keys) throws Exception {
@@ -334,9 +338,18 @@ public final class DeviceControlService extends AccessibilityService {
     private JSONObject adjustVolume(int direction, String key) throws Exception {
         AudioManager audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         if (audio == null) throw new IllegalStateException("Android audio service unavailable");
-        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
+        final int stream = AudioManager.STREAM_MUSIC;
+        int previous = audio.getStreamVolume(stream);
+        boolean wasMuted = audio.isStreamMute(stream);
+        audio.adjustStreamVolume(stream, direction, AudioManager.FLAG_SHOW_UI);
+        int current = audio.getStreamVolume(stream);
+        boolean muted = audio.isStreamMute(stream);
         return new JSONObject().put("ok", true).put("action", "key").put("key", key)
-                .put("remote_strategy", "audio_manager");
+                .put("remote_strategy", "audio_manager").put("input_dispatched", true)
+                .put("volume_before", previous).put("volume_after", current)
+                .put("volume_max", audio.getStreamMaxVolume(stream))
+                .put("muted_before", wasMuted).put("muted_after", muted)
+                .put("audio_state_changed", previous != current || wasMuted != muted);
     }
 
     private JSONObject dispatchMediaKey(int keyCode, String key) throws Exception {
@@ -346,7 +359,7 @@ public final class DeviceControlService extends AccessibilityService {
         audio.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0));
         audio.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0));
         return new JSONObject().put("ok", true).put("action", "key").put("key", key)
-                .put("remote_strategy", "media_key_dispatch");
+                .put("remote_strategy", "media_key_dispatch").put("input_dispatched", true).put("outcome_verified", false);
     }
 
     private JSONObject semanticRemoteAction(String key, String[] labels) throws Exception {
@@ -638,10 +651,14 @@ public final class DeviceControlService extends AccessibilityService {
         try {
             target = resolvePath(root, path);
             if (target == null) throw new IllegalStateException("target is no longer present; observe the current scene again");
+            Rect bounds = new Rect();
+            target.getBoundsInScreen(bounds);
+            if (!target.isEnabled() || !target.isVisibleToUser() || bounds.isEmpty())
+                throw new IllegalStateException("target is disabled or not visible; observe the current scene again");
             String strategy = activateNode(target);
             if (strategy == null) throw new IllegalStateException("target does not expose an invokable click action");
             return new JSONObject().put("ok", true).put("action", "invoke").put("target_id", targetId)
-                    .put("invoke_strategy", strategy);
+                    .put("invoke_strategy", strategy).put("input_dispatched", true).put("outcome_verified", false);
         } finally {
             if (target != null && target != root) target.recycle();
             root.recycle();
