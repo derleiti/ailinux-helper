@@ -2,9 +2,9 @@
 
 [![Build](https://github.com/derleiti/ailinux-helper/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/derleiti/ailinux-helper/actions/workflows/build.yml)
 
-**Current published release: 2.91.2** · Android · Linux · Windows · macOS · Browser/PWA fallback.
+**Current published release: 2.91.3** · Android · Linux · Windows · macOS · Browser/PWA fallback.
 
-**Development line: 2.91.3** contains the bare-metal follow-up; see issue #21 for hardware acceptance.
+**Unified Early Stable 2.91.3** is the bare-metal follow-up; see issue #21 for hardware acceptance.
 
 AILinux Helper is the endpoint companion for TriForce and Loom. It exposes only the local capabilities a user explicitly shares and keeps device execution separate from the remote control plane.
 
