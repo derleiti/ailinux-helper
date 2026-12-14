@@ -26,6 +26,7 @@ class DesktopLiveVision {
     this.lastHash = '';
     this.boostUntil = 0;
     this.captureBusy = false;
+    this.capturePromise = null;
     this.captureWindow = null;
     this.captureSessionConfigured = false;
     this.streamReady = false;
@@ -58,11 +59,15 @@ class DesktopLiveVision {
     this.lastError = '';
     this.boostUntil = Date.now() + 1600;
     try {
-      await this._capture();
+      const frame = await this._capture();
+      if (!frame || generation !== this.captureGeneration || !this.active)
+        throw new Error('display selection changed or produced no frame');
     } catch (error) {
-      this.active = false;
-      this.lastError = String(error?.message || error);
-      this._event('capture_error', { error: this.lastError });
+      if (generation === this.captureGeneration) {
+        this.active = false;
+        this.lastError = String(error?.message || error);
+        this._event('capture_error', { error: this.lastError });
+      }
       throw error;
     }
     if (generation !== this.captureGeneration) throw new Error('display grant revoked during capture start');
@@ -83,6 +88,8 @@ class DesktopLiveVision {
 
   revoke() {
     this.captureGeneration++;
+    this.capturePromise = null;
+    this.captureBusy = false;
     this.stop();
     const previous = this.captureWindow;
     this.captureWindow = null;
@@ -166,7 +173,7 @@ class DesktopLiveVision {
   async screenshot() {
     const generation = this.captureGeneration;
     if (!this.frame || Date.now() - this.frame.timestamp_ms > 1000) await this._capture();
-    if (generation !== this.captureGeneration) throw new Error('display observation revoked');
+    if (generation !== this.captureGeneration || !this.active) throw new Error('display observation revoked');
     if (!this.frame) throw new Error('no screen capture source available');
     return { ...this.frame, frame_age_ms: Math.max(0, Date.now() - this.frame.timestamp_ms), fallback: true, source: `electron-persistent-display-media-${process.platform}` };
   }
@@ -176,7 +183,9 @@ class DesktopLiveVision {
     if (this.timer) clearTimeout(this.timer);
     const fps = Date.now() < this.boostUntil ? this.config.activeFps : this.config.idleFps;
     const ms = delay === null ? Math.max(50, Math.round(1000 / fps)) : delay;
+    const generation = this.captureGeneration;
     this.timer = setTimeout(async () => {
+      if (generation !== this.captureGeneration || !this.active) return;
       this.timer = null;
       try {
         await this._capture();
@@ -184,12 +193,13 @@ class DesktopLiveVision {
         // Never hammer the desktop portal after a revoked/cancelled capture.
         // The old implementation swallowed the error and scheduled another
         // getSources() immediately, creating the observed chooser loop.
+        if (generation !== this.captureGeneration) return;
         this.lastError = String(error?.message || error);
         this.active = false;
         this._event('capture_error', { error: this.lastError, stopped: true });
         return;
       }
-      this._schedule();
+      if (generation === this.captureGeneration) this._schedule();
     }, ms);
     this.timer.unref?.();
   }
@@ -267,10 +277,20 @@ class DesktopLiveVision {
     this._event('capture_stream_ready', meta || {});
   }
 
-  async _capture() {
-    if (this.captureBusy) return this.frame;
-    this.captureBusy = true;
+  _capture() {
+    if (this.capturePromise) return this.capturePromise;
     const generation = this.captureGeneration;
+    this.captureBusy = true;
+    const task = this._captureFrame(generation);
+    this.capturePromise = task;
+    const clear = () => {
+      if (this.capturePromise === task) { this.capturePromise = null; this.captureBusy = false; }
+    };
+    task.then(clear, clear);
+    return task;
+  }
+
+  async _captureFrame(generation) {
     try {
       await this._ensureCaptureStream(generation);
       if (generation !== this.captureGeneration) throw new Error('display grant revoked');
@@ -322,12 +342,12 @@ class DesktopLiveVision {
       };
       return this.frame;
     } catch (error) {
-      if (generation === this.captureGeneration) this.streamReady = false;
-      this.captureErrors += 1;
-      this.lastError = String(error?.message || error);
+      if (generation === this.captureGeneration) {
+        this.streamReady = false;
+        this.captureErrors += 1;
+        this.lastError = String(error?.message || error);
+      }
       throw error;
-    } finally {
-      this.captureBusy = false;
     }
   }
 

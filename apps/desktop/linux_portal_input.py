@@ -320,18 +320,25 @@ def main():
         print(json.dumps({"ready": False, "error": f"portal initialization failed: {exc}"}), flush=True)
         return 3
     print(json.dumps({"ready": True, "adapter": "xdg-remote-desktop-portal"}), flush=True)
+    revoked = False
     def terminate(_signal, _frame):
+        nonlocal revoked
+        revoked = True
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, terminate)
     try:
         for line in sys.stdin:
+            if revoked:
+                break
             req = None
             try:
                 req = json.loads(line)
                 result = handle(req.get("args") or {})
                 print(json.dumps({"id": req.get("id"), "result": result}), flush=True)
             except Exception as exc:
+                if revoked:
+                    break
                 print(json.dumps({"id": req.get("id") if isinstance(req, dict) else None, "error": str(exc)}), flush=True)
     finally:
         if session_handle:

@@ -248,7 +248,7 @@ async function releaseHostShell() {
 }
 
 function registerHelperIpc() {
-  if (!liveVision) liveVision = new DesktopLiveVision({ desktopCapturer, screen, onEvent: (event, detail) => helperLog('vision_' + event, detail) });
+  if (!liveVision) liveVision = new DesktopLiveVision({ desktopCapturer, screen, onEvent: (event, detail) => { helperLog('vision_' + event, detail); try { window?.webContents?.send('ailinux:vision-state-changed'); } catch {} } });
   ipcMain.handle('ailinux-helper:get-capabilities', (event) => {
     assertTrustedIpc(event);
     const adapters = portableRuntime.capabilities();
@@ -485,12 +485,13 @@ function registerHelperIpc() {
   ipcMain.handle('ailinux-helper:vision-observe', async (event, args) => {
     assertTrustedIpc(event); if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
     if (!liveVision.active) await liveVision.start({});
+    const generation = liveVision.captureGeneration;
     const result = await liveVision.observe(args && typeof args === 'object' ? args : {});
     // A native scene is optional; do not make video sampling depend on AT-SPI.
     // Only explicit scene requests perform the bounded accessibility query.
     if (args?.include_scene === true) {
       const scene = await portableRuntime.accessibilityScene();
-      if (!deviceShare.screenObserve || !liveVision.active) throw new Error('display observation revoked');
+      if (!deviceShare.screenObserve || !liveVision.active || generation !== liveVision.captureGeneration) throw new Error('display observation revoked');
       result.scene = scene;
     }
     return result;

@@ -213,7 +213,7 @@ function capabilities() {
     input: Boolean(inputAdapter()),
     window_adapter: windowAdapter() || 'unavailable',
     input_adapter: inputAdapter() || 'unavailable',
-    input_actions: !inputAdapter() ? [] : ['click', 'double_click', 'move', 'scroll', 'type', 'key', ...(inputAdapter() === 'xdg-remote-desktop-portal' ? ['swipe'] : [])],
+    input_actions: !inputAdapter() ? [] : ['click', 'double_click', ...(process.platform === 'darwin' ? [] : ['move']), 'scroll', 'type', 'key', ...(inputAdapter() === 'xdg-remote-desktop-portal' ? ['swipe'] : [])],
     linux_session: process.platform === 'linux' ? linuxSessionType() : '',
   };
 }
@@ -337,14 +337,15 @@ function linuxLauncherEntries(env = process.env) {
       if (++visited > 6000) return;
       const sub = path.join(rel, entry.name);
       if (entry.isDirectory()) { scan(base, sub, depth + 1); continue; }
-      if (!entry.isFile() || !entry.name.endsWith('.desktop')) continue;
+      if ((!entry.isFile() && !entry.isSymbolicLink()) || !entry.name.endsWith('.desktop')) continue;
       const id = sub.split(path.sep).join('-');
       if (seen.has(id)) continue;
       seen.add(id);
       const file = path.join(base, sub);
       let text;
       try {
-        if (fs.statSync(file).size > 262144) continue;
+        const stat = fs.statSync(file);
+        if (!stat.isFile() || stat.size > 262144) continue;
         text = fs.readFileSync(file, 'utf8');
       } catch { continue; }
       const fields = Object.create(null);

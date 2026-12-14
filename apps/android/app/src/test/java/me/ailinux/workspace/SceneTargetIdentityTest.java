@@ -14,4 +14,11 @@ public class SceneTargetIdentityTest {
         assertThrows(IllegalArgumentException.class, () -> SceneTargetIdentity.pathForRevision("a11y:0.3.2", 7));
         assertFalse(id.contains("post A"));
     }
+    @Test public void invalidTargetCannotBecomeCoordinateClick() {
+        assertThrows(IllegalArgumentException.class, () -> SceneTargetIdentity.checkedTarget("  "));
+        assertEquals("", SceneTargetIdentity.checkedTarget(""));
+        assertEquals("a11y:0", SceneTargetIdentity.checkedTarget("a11y:0"));
+        assertTrue(SceneTargetIdentity.exactLabel("Music", " music ", null));
+        assertFalse(SceneTargetIdentity.exactLabel("Music", "Music Player", null));
+    }
 }

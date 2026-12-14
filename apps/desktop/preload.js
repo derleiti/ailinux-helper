@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('ailinuxHelper', Object.freeze({
   clipboardRead: async () => ({ text: String(await ipcRenderer.invoke('ailinux-helper:clipboard-read') ?? '') }),
   clipboardWrite: (text) => ipcRenderer.invoke('ailinux-helper:clipboard-write', String(text ?? '')),
   screenshot: () => ipcRenderer.invoke('ailinux-helper:screenshot'),
+  onVisionStateChanged: callback => { if (typeof callback === 'function') ipcRenderer.on('ailinux:vision-state-changed', () => callback()); },
   uiVisionSelect: () => ipcRenderer.invoke('ailinux-helper:ui-vision-select'),
   uiEndDeviceSession: () => ipcRenderer.invoke('ailinux-helper:ui-end-device-session'),
   visionStart: (args) => ipcRenderer.invoke('ailinux-helper:vision-start', args || {}),

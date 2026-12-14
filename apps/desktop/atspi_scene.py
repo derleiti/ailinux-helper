@@ -15,8 +15,13 @@ def unavailable(reason):
 
 
 def scene(Atspi):
+    truncated = False
     def children(node, limit):
-        return [child for index in range(min(node.get_child_count(), limit))
+        nonlocal truncated
+        count = node.get_child_count()
+        if count > limit:
+            truncated = True
+        return [child for index in range(min(count, limit))
                 if (child := node.get_child_at_index(index)) is not None]
 
     def has(node, state):
@@ -39,8 +44,9 @@ def scene(Atspi):
     visited = 0
 
     def walk(node, depth):
-        nonlocal visited
+        nonlocal visited, truncated
         if depth > 14 or visited >= 500 or len(items) >= 100:
+            truncated = True
             return
         visited += 1
         if not has(node, Atspi.StateType.SHOWING):
@@ -72,7 +78,7 @@ def scene(Atspi):
 
     walk(window, 0)
     return {"available": True, "adapter": "atspi", "elements": items,
-            "count": len(items), "truncated": visited >= 500 or len(items) >= 100,
+            "count": len(items), "truncated": truncated or visited >= 500 or len(items) >= 100,
             "coordinate_space": "desktop_logical", "semantic_invoke_supported": False}
 
 

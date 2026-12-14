@@ -71,5 +71,27 @@ class PortalInputTest(unittest.TestCase):
             with self.assertRaises(ValueError): bridge.handle({'action': 'scroll', 'delta_y': float('nan')})
             notify.assert_not_called()
 
+    def test_revocation_stops_buffered_jobs_even_when_cleanup_raises(self):
+        import io
+        import sys
+        from unittest.mock import Mock
+        callbacks = {}
+        executed = []
+        fake_bus = SimpleNamespace(get_object=lambda *_: object())
+        fake_dbus = SimpleNamespace(SessionBus=lambda: fake_bus, Interface=lambda *_: SimpleNamespace(Close=lambda: None))
+        fake_dbus.mainloop = SimpleNamespace(glib=SimpleNamespace(DBusGMainLoop=lambda **_: None))
+        modules = {"dbus": fake_dbus, "dbus.mainloop": fake_dbus.mainloop,
+                   "dbus.mainloop.glib": fake_dbus.mainloop.glib,
+                   "gi.repository": SimpleNamespace(GLib=object())}
+        def handle(args):
+            executed.append(args["action"])
+            try:
+                callbacks["term"](None, None)
+            finally:
+                raise RuntimeError("release failed")
+        with patch.dict(sys.modules, modules), patch.object(bridge.signal, "signal", side_effect=lambda _, cb: callbacks.update(term=cb)), patch.object(bridge, "handle", handle), patch.object(sys, "stdin", io.StringIO('{"id":1,"args":{"action":"drag"}}\n{"id":2,"args":{"action":"click"}}\n')), patch.object(sys, "stdout", io.StringIO()), patch.object(bridge, "session_handle", None):
+            self.assertEqual(bridge.main(), 0)
+        self.assertEqual(executed, ["drag"])
+
 
 if __name__ == '__main__': unittest.main()

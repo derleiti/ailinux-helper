@@ -71,7 +71,7 @@ final class QuestAppRuntime {
         TextView label = pendingLabel.get();
         Button button = pendingButton.get();
         if (label != null) label.setText(request == null ? "No pending app launch"
-                : "AI requested: " + request.launcher.label + " (local confirmation required)");
+                : "AI requested: " + request.launcher.label + " [" + request.launcher.packageName + "] (local confirmation required)");
         if (button != null) button.setEnabled(request != null);
     }
 

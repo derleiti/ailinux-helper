@@ -28,6 +28,8 @@ public final class DeviceControlService extends AccessibilityService {
     private static volatile long accessibilityEventId = 0L;
     // Window/tree mutations, not focus-only events, invalidate semantic targets.
     private static volatile long sceneRevision = 0L;
+    private AccessibilityNodeInfo navigationAccessibilityTarget;
+
 
     static boolean supportsGlobalAction(int action) {
         DeviceControlService service = active;
@@ -48,7 +50,7 @@ public final class DeviceControlService extends AccessibilityService {
             case "tap": case "click":
                 // A supplied semantic target is authoritative. Never fall back to
                 // stale coordinates if invoking it fails.
-                String targetId = args.optString("target_id", "").trim();
+                String targetId = SceneTargetIdentity.checkedTarget(args.optString("target_id", ""));
                 if (!targetId.isEmpty()) return service.invokeTarget(targetId);
                 service.gesture(args, false);
                 return new JSONObject().put("ok", true).put("action", "tap").put("input_dispatched", true).put("outcome_verified", false);
@@ -171,8 +173,7 @@ public final class DeviceControlService extends AccessibilityService {
         AccessibilityNodeInfo current = null;
         AccessibilityNodeInfo next = null;
         try {
-            current = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if (current == null) current = findFocusedNode(root);
+            current = navigationFocus(root);
             if (current == null) {
                 current = findFirstFocusable(root);
                 if (current == null) throw new IllegalStateException("no focusable Android TV element is available");
@@ -198,13 +199,39 @@ public final class DeviceControlService extends AccessibilityService {
         }
     }
 
-    private static String requestNodeFocus(AccessibilityNodeInfo node) {
+    private void clearNavigationTarget() {
+        if (navigationAccessibilityTarget != null) navigationAccessibilityTarget.recycle();
+        navigationAccessibilityTarget = null;
+    }
+
+    private AccessibilityNodeInfo navigationFocus(AccessibilityNodeInfo root) {
+        if (navigationAccessibilityTarget != null) {
+            AccessibilityNodeInfo selected = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
+            if (selected == null || !selected.equals(navigationAccessibilityTarget) || !selected.isVisibleToUser() || !selected.isEnabled()) {
+                if (selected != null) selected.recycle();
+                clearNavigationTarget();
+                throw new IllegalStateException("TV navigation focus changed; observe current scene and select an explicit target");
+            }
+            return selected;
+        }
+        AccessibilityNodeInfo selected = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        return selected != null ? selected : findFocusedNode(root);
+    }
+
+    private String requestNodeFocus(AccessibilityNodeInfo node) {
         if (node == null || !node.isEnabled() || !node.isVisibleToUser()) return null;
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         if (bounds.isEmpty()) return null;
-        if (node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) return "input_focus";
-        if (node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)) return "accessibility_focus";
+        if (node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
+            clearNavigationTarget();
+            return "input_focus";
+        }
+        if (node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)) {
+            clearNavigationTarget();
+            navigationAccessibilityTarget = AccessibilityNodeInfo.obtain(node);
+            return "accessibility_focus";
+        }
         return null;
     }
 
@@ -217,6 +244,7 @@ public final class DeviceControlService extends AccessibilityService {
     }
 
     private JSONObject activateFocusedOrIme(String key) throws Exception {
+        if (navigationAccessibilityTarget != null) return activateFocused(key);
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) throw new IllegalStateException("no active accessibility window");
         AccessibilityNodeInfo editable = null;
@@ -246,10 +274,10 @@ public final class DeviceControlService extends AccessibilityService {
         if (root == null) throw new IllegalStateException("no active accessibility window");
         AccessibilityNodeInfo current = null;
         try {
-            current = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if (current == null) current = findFocusedNode(root);
+            current = navigationFocus(root);
             if (current == null) throw new IllegalStateException("no focused Android TV element is available");
             String strategy = activateNode(current);
+            clearNavigationTarget();
             if (strategy == null) throw new IllegalStateException("focused Android TV element is not invokable");
             return new JSONObject().put("ok", true).put("action", "key").put("key", key)
                     .put("invoked", true).put("invoke_strategy", strategy);
@@ -261,7 +289,7 @@ public final class DeviceControlService extends AccessibilityService {
 
     private static AccessibilityNodeInfo findFocusedNode(AccessibilityNodeInfo node) {
         if (node == null) return null;
-        if (node.isFocused() || node.isAccessibilityFocused()) return AccessibilityNodeInfo.obtain(node);
+        if ((node.isFocused() || node.isAccessibilityFocused()) && node.isVisibleToUser() && node.isEnabled()) return AccessibilityNodeInfo.obtain(node);
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child == null) continue;
@@ -798,8 +826,10 @@ public final class DeviceControlService extends AccessibilityService {
                 if (filtered == null) throw new IllegalStateException("launcher search results are unavailable");
                 try { target = findClickableText(filtered, label); } finally { filtered.recycle(); }
             }
-            if (target == null || !clickNodeOrParent(target))
-                throw new IllegalStateException("launcher could not click app: " + label);
+            if (target == null) throw new IllegalStateException("launcher has no unique exact app label: " + label);
+            try {
+                if (!clickNodeOrParent(target)) throw new IllegalStateException("launcher could not click app: " + label);
+            } finally { target.recycle(); }
         } finally {
             root.recycle();
         }
@@ -831,13 +861,22 @@ public final class DeviceControlService extends AccessibilityService {
         List<AccessibilityNodeInfo> hits = root.findAccessibilityNodeInfosByText(label);
         if (hits == null || hits.isEmpty()) return null;
         String wanted = label == null ? "" : label.trim();
+        AccessibilityNodeInfo exact = null;
+        boolean ambiguous = false;
         for (AccessibilityNodeInfo hit : hits) {
             CharSequence text = hit.getText();
             CharSequence desc = hit.getContentDescription();
-            if ((text != null && wanted.equalsIgnoreCase(text.toString().trim())) ||
-                    (desc != null && wanted.equalsIgnoreCase(desc.toString().trim()))) return hit;
+            if (hit.isVisibleToUser() && hit.isEnabled() && SceneTargetIdentity.exactLabel(wanted, text, desc)) {
+                if (exact == null) { exact = hit; continue; }
+                if (!exact.equals(hit)) ambiguous = true;
+            }
+            hit.recycle();
         }
-        return hits.get(0);
+        if (ambiguous) {
+            if (exact != null) exact.recycle();
+            return null;
+        }
+        return exact;
     }
 
     private static boolean clickNodeOrParent(AccessibilityNodeInfo node) {
@@ -899,5 +938,5 @@ public final class DeviceControlService extends AccessibilityService {
         }
     }
     @Override public void onInterrupt() { }
-    @Override public void onDestroy() { if (active == this) active = null; rebindWorkspaceShare(); super.onDestroy(); }
+    @Override public void onDestroy() { clearNavigationTarget(); if (active == this) active = null; rebindWorkspaceShare(); super.onDestroy(); }
 }

@@ -8,6 +8,17 @@ import java.security.NoSuchAlgorithmException;
 final class SceneTargetIdentity {
     private SceneTargetIdentity() {}
 
+    static String checkedTarget(String target) {
+        if (!target.isEmpty() && target.trim().isEmpty())
+            throw new IllegalArgumentException("blank target_id is not a coordinate fallback");
+        return target;
+    }
+
+    static boolean exactLabel(String wanted, CharSequence text, CharSequence description) {
+        return !wanted.isEmpty() && ((text != null && wanted.equalsIgnoreCase(text.toString().trim()))
+                || (description != null && wanted.equalsIgnoreCase(description.toString().trim())));
+    }
+
     static String create(String path, long revision, String... fields) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");

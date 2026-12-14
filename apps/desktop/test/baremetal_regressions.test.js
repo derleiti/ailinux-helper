@@ -143,3 +143,28 @@ test('clipboard IPC awaits modern asynchronous Electron methods and preserves te
   deviceShare.clipboardRead = false;
   await assert.rejects(handlers['ailinux-helper:clipboard-read']({}), /not shared/);
 });
+
+
+test('new display selection waits for a new frame and ignores old capture failure', async () => {
+  const filename = path.join(__dirname, '../live_vision.js');
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module: mod, exports: mod.exports, require: name => name === 'electron' ? {} : require(name), process, Buffer, Date, setTimeout, clearTimeout }, { filename });
+  const vision = new mod.exports.DesktopLiveVision({ desktopCapturer: {}, screen: { getPrimaryDisplay: () => ({ size: { width: 1920, height: 1080 } }) } });
+  const calls = [];
+  vision._schedule = () => {};
+  vision._captureFrame = generation => new Promise((resolve, reject) => calls.push({ generation, resolve, reject }));
+  const old = vision.start(); const oldFailure = assert.rejects(old, /old capture/);
+  vision.revoke();
+  const current = vision.start();
+  assert.equal(calls.length, 2);
+  calls[0].reject(new Error('old capture'));
+  await oldFailure;
+  assert.equal(vision.active, true);
+  assert.equal(vision.captureBusy, true);
+  vision.frame = { timestamp_ms: Date.now(), data: 'new frame' };
+  calls[1].resolve(vision.frame);
+  assert.equal((await current).capture_ready, true);
+  assert.equal(vision.captureBusy, false);
+  assert.equal(vision.frame.data, 'new frame');
+  vision.revoke();
+});
