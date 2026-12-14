@@ -38,7 +38,10 @@ test('Quest download is exposed only when its own catalog entry is available', (
 
 test('screen-only Android grants cannot include accessibility scene data', () => {
   const protocol = fs.readFileSync(path.join(__dirname, '../../android/app/src/main/java/me/ailinux/workspace/ProtocolClient.java'), 'utf8');
-  assert.match(protocol, /withGrantedScene\(JSONObject frame\)throws Exception\{if\(state\.computerControl\(\)&&DeviceControlService\.isReady\(\)\)frame\.put\("scene",DeviceControlService\.scene\(\)\);return frame;\}/);
+  const sceneHelper = protocol.slice(protocol.indexOf('private JSONObject withGrantedScene('), protocol.indexOf('private JSONObject execute(', protocol.indexOf('private JSONObject withGrantedScene(')));
+  assert.match(sceneHelper, /if\(state\.computerControl\(\)&&DeviceControlService\.isReady\(\)\)\s*\{\s*JSONObject scene=DeviceControlService\.scene\(\);\s*frame\.put\("scene",scene\);/);
+  assert.match(sceneHelper, /frame\.put\("scene_frame_synchronized",false\)/);
+  assert.equal((sceneHelper.match(/DeviceControlService\.scene\(\)/g)||[]).length,1);
   for (const expression of ['screenCapture.screenshot()', 'screenCapture.visionStatus()', 'screenCapture.observe(args)']) {
     assert.ok(protocol.includes('return withGrantedScene('+expression+');'), expression);
     assert.ok(!protocol.includes(expression+'.put("scene"'), expression);
