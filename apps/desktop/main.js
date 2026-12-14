@@ -476,6 +476,7 @@ function registerHelperIpc() {
   });
   ipcMain.handle('ailinux-helper:vision-start', async (event, args) => {
     assertTrustedIpc(event); if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
+    if (!liveVision.streamReady) throw new Error('Select and authorize a display locally before starting Live Vision');
     return liveVision.start(args && typeof args === 'object' ? args : {});
   });
   ipcMain.handle('ailinux-helper:vision-status', (event) => {
@@ -484,15 +485,18 @@ function registerHelperIpc() {
   });
   ipcMain.handle('ailinux-helper:vision-observe', async (event, args) => {
     assertTrustedIpc(event); if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
-    if (!liveVision.active) await liveVision.start({});
+    if (!liveVision.active || !liveVision.streamReady) throw new Error('Live Vision is stopped or unavailable; select or resume the display locally');
     const generation = liveVision.captureGeneration;
     const result = await liveVision.observe(args && typeof args === 'object' ? args : {});
     // A native scene is optional; do not make video sampling depend on AT-SPI.
     // Only explicit scene requests perform the bounded accessibility query.
     if (args?.include_scene === true) {
+      const sampledAt = Date.now();
       const scene = await portableRuntime.accessibilityScene();
       if (!deviceShare.screenObserve || !liveVision.active || generation !== liveVision.captureGeneration) throw new Error('display observation revoked');
-      result.scene = scene;
+      result.scene = { ...scene, sampled_at_ms: sampledAt, collection_ms: Date.now() - sampledAt };
+      result.scene_frame_skew_ms = typeof result.timestamp_ms === 'number' ? sampledAt - result.timestamp_ms : null;
+      result.scene_frame_synchronized = false;
     }
     return result;
   });
@@ -502,7 +506,7 @@ function registerHelperIpc() {
   });
   ipcMain.handle('ailinux-helper:screenshot', async (event) => {
     assertTrustedIpc(event); if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
-    if (!liveVision.active) await liveVision.start({});
+    if (!liveVision.active || !liveVision.streamReady) throw new Error('Live Vision is stopped or unavailable; select or resume the display locally');
     return liveVision.screenshot();
   });
   ipcMain.handle('ailinux:shell-status', (event) => {
