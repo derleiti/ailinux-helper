@@ -65,6 +65,8 @@ final class ScreenCapture {
     private int latestWidth = 0;
     private int latestHeight = 0;
     private byte[] latestJpeg;
+    private String captureEpoch = "";
+    private long latestEncodeMs;
 
     ScreenCapture(Context context, Runnable onProjectionStopped, Runnable onProjectionChanged) {
         this.context = context.getApplicationContext();
@@ -96,6 +98,7 @@ final class ScreenCapture {
         MediaProjection next = manager.getMediaProjection(resultCode, data);
         if (next == null) throw new IllegalStateException("screen capture permission was not granted");
         projection = next;
+        captureEpoch = java.util.UUID.randomUUID().toString();
         continuity.start(SystemClock.elapsedRealtime());
 
         DisplayMetrics metrics = new DisplayMetrics();
@@ -238,7 +241,9 @@ final class ScreenCapture {
                 quality = jpegQuality;
             }
 
+            long encodeStarted = SystemClock.elapsedRealtime();
             EncodedFrame encoded = encodeJpeg(image, edge, quality);
+            long encodeMs = SystemClock.elapsedRealtime() - encodeStarted;
             CRC32 crc = new CRC32();
             crc.update(encoded.bytes);
             long hash = crc.getValue();
@@ -253,6 +258,7 @@ final class ScreenCapture {
                 latestWidth = encoded.width;
                 latestHeight = encoded.height;
                 latestTimestampMs = now;
+                latestEncodeMs = encodeMs;
                 notifyAll();
             }
         } catch (Exception error) {
@@ -346,6 +352,10 @@ final class ScreenCapture {
                 .put("ok", true)
                 .put("active", isVisionActive())
                 .put("capture_ready", isReady())
+                .put("frame_ready", isVisionActive() && latestJpeg != null)
+                .put("capture_epoch", captureEpoch)
+                .put("encode_latency_ms", latestJpeg == null ? JSONObject.NULL : latestEncodeMs)
+                .put("jpeg_bytes", latestJpeg == null ? JSONObject.NULL : latestJpeg.length)
                 .put("stream_requested", liveVision && isReady())
                 .put("system_paused", continuity.paused())
                 .put("projection_state", continuity.state())
@@ -439,6 +449,9 @@ final class ScreenCapture {
         long age = latestTimestampMs == 0 ? -1 : Math.max(0, now - latestTimestampMs);
         JSONObject out = new JSONObject()
                 .put("ok", true)
+                .put("capture_epoch", captureEpoch)
+                .put("encode_latency_ms", latestEncodeMs)
+                .put("jpeg_bytes", latestJpeg.length)
                 .put("frame_id", frames.frameId())
                 .put("scene_id", frames.sceneId())
                 .put("changed", frames.changedSince(afterFrameId))
@@ -513,6 +526,7 @@ final class ScreenCapture {
 
     private void clearFrameLocked() {
         latestJpeg = null;
+        latestEncodeMs = 0L;
         latestWidth = 0;
         latestHeight = 0;
         latestTimestampMs = 0L;
