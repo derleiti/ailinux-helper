@@ -247,6 +247,9 @@ class DesktopLiveVision {
   async _ensureCaptureStream(generation) {
     if (this.captureWindow && !this.captureWindow.isDestroyed() && this.streamReady) return;
     this.captureStage = 'source_picker';
+    this.captureEpoch = randomUUID();
+    this.frame = null;
+    this.lastHash = '';
     this._configureCaptureSession();
     if (this.captureWindow && !this.captureWindow.isDestroyed()) {
       try { this.captureWindow.destroy(); } catch {}
