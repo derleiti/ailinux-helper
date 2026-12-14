@@ -113,29 +113,6 @@ class PortalInputTest(unittest.TestCase):
             self.session.assert_not_called()
 
 
-class PortalAuthorizationTest(unittest.TestCase):
-    def test_incomplete_permission_is_closed_and_cannot_be_reused(self):
-        dbus = SimpleNamespace(Dictionary=lambda value, **_: value, String=str, UInt32=int, ObjectPath=str)
-        portal = SimpleNamespace(CreateSession=object(), SelectDevices=object(), Start=object())
-        with patch.object(bridge, "dbus", dbus), patch.object(bridge, "portal", portal), patch.object(bridge, "requested_mapping", None), patch.object(bridge, "session_handle", None), patch.object(bridge, "session_streams", []), patch.object(bridge, "authorization_failed", False), patch.object(bridge, "close_session") as close, patch.object(bridge, "request_call", side_effect=[{"session_handle": "/session/test"}, {}, {"devices": 1}]) as call:
-            with self.assertRaises(PermissionError):
-                bridge.ensure_session()
-            self.assertIsNone(bridge.session_handle)
-            close.assert_called_once_with("/session/test")
-            with self.assertRaises(PermissionError):
-                bridge.ensure_session()
-            self.assertEqual(call.call_count, 3)
-
-    def test_select_devices_failure_does_not_publish_partial_handle(self):
-        dbus = SimpleNamespace(Dictionary=lambda value, **_: value, String=str, UInt32=int, ObjectPath=str)
-        portal = SimpleNamespace(CreateSession=object(), SelectDevices=object())
-        with patch.object(bridge, "dbus", dbus), patch.object(bridge, "portal", portal), patch.object(bridge, "requested_mapping", None), patch.object(bridge, "session_handle", None), patch.object(bridge, "session_streams", []), patch.object(bridge, "authorization_failed", False), patch.object(bridge, "close_session") as close, patch.object(bridge, "request_call", side_effect=[{"session_handle": "/session/test"}, PermissionError("denied")]):
-            with self.assertRaises(PermissionError):
-                bridge.ensure_session()
-            self.assertIsNone(bridge.session_handle)
-            close.assert_called_once_with("/session/test")
-
-
     def test_absolute_mapping_uses_monitor_origin_and_logical_scale(self):
         mapping = {"native_size": [3840, 2160], "logical_size": [1920, 1080],
                    "position": [-1920, 0]}
@@ -167,6 +144,28 @@ class PortalAuthorizationTest(unittest.TestCase):
             bridge.pointer_to(300, 400)
             portal.NotifyPointerMotionAbsolute.assert_called_once_with("test-session", {}, 42, 300.0, 400.0)
 
+
+class PortalAuthorizationTest(unittest.TestCase):
+    def test_incomplete_permission_is_closed_and_cannot_be_reused(self):
+        dbus = SimpleNamespace(Dictionary=lambda value, **_: value, String=str, UInt32=int, ObjectPath=str)
+        portal = SimpleNamespace(CreateSession=object(), SelectDevices=object(), Start=object())
+        with patch.object(bridge, "dbus", dbus), patch.object(bridge, "portal", portal), patch.object(bridge, "requested_mapping", None), patch.object(bridge, "session_handle", None), patch.object(bridge, "session_streams", []), patch.object(bridge, "authorization_failed", False), patch.object(bridge, "close_session") as close, patch.object(bridge, "request_call", side_effect=[{"session_handle": "/session/test"}, {}, {"devices": 1}]) as call:
+            with self.assertRaises(PermissionError):
+                bridge.ensure_session()
+            self.assertIsNone(bridge.session_handle)
+            close.assert_called_once_with("/session/test")
+            with self.assertRaises(PermissionError):
+                bridge.ensure_session()
+            self.assertEqual(call.call_count, 3)
+
+    def test_select_devices_failure_does_not_publish_partial_handle(self):
+        dbus = SimpleNamespace(Dictionary=lambda value, **_: value, String=str, UInt32=int, ObjectPath=str)
+        portal = SimpleNamespace(CreateSession=object(), SelectDevices=object())
+        with patch.object(bridge, "dbus", dbus), patch.object(bridge, "portal", portal), patch.object(bridge, "requested_mapping", None), patch.object(bridge, "session_handle", None), patch.object(bridge, "session_streams", []), patch.object(bridge, "authorization_failed", False), patch.object(bridge, "close_session") as close, patch.object(bridge, "request_call", side_effect=[{"session_handle": "/session/test"}, PermissionError("denied")]):
+            with self.assertRaises(PermissionError):
+                bridge.ensure_session()
+            self.assertIsNone(bridge.session_handle)
+            close.assert_called_once_with("/session/test")
 
 
 if __name__ == '__main__': unittest.main()
