@@ -75,6 +75,7 @@ final class AndroidAppOps {
         if (match == null) throw new IllegalArgumentException("launcher app not found: " + requested);
         JSONObject result = null;
         Exception directFailure = null;
+        boolean submitted = false;
         try {
             boolean tv = context.getPackageName().endsWith(".tv");
             Intent launch = tv ? pm.getLeanbackLaunchIntentForPackage(match.packageName) : null;
@@ -85,6 +86,7 @@ final class AndroidAppOps {
             }
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             context.startActivity(launch);
+            submitted = true;
             if (!DeviceControlService.isReady()) {
                 result = new JSONObject().put("ok", true).put("method", "launcher_intent").put("foreground_verified", false);
             } else {
@@ -101,7 +103,16 @@ final class AndroidAppOps {
             directFailure = e;
         }
         if (result == null) {
-            if (Build.VERSION.SDK_INT >= 31 && DeviceControlService.isReady()) {
+            // startActivity may have been accepted but not yet made visible (or
+            // blocked by Android background-start policy). Do not start a second
+            // navigation sequence after an uncertain submission.
+            if (submitted) {
+                result = new JSONObject().put("ok", false).put("method", "launcher_intent")
+                        .put("code", "APP_LAUNCH_UNVERIFIED").put("request_submitted", true)
+                        .put("foreground_verified", false)
+                        .put("user_action", "Observe the foreground or open the requested app locally; do not retry automatically.");
+            } else if (Build.VERSION.SDK_INT >= 31 && DeviceControlService.isReady()
+                    && (directFailure instanceof android.content.ActivityNotFoundException || directFailure instanceof SecurityException)) {
                 long matches = launcherApps(pm).stream().filter(app -> app.label.equalsIgnoreCase(match.label)).count();
                 if (matches != 1) throw new IllegalStateException("launcher fallback label is ambiguous; use the local app launcher");
                 result = DeviceControlService.launchViaAllApps(match.label, match.packageName).put("direct_launch_failed", directFailure == null ? "foreground verification failed" : String.valueOf(directFailure.getMessage()));
@@ -111,6 +122,8 @@ final class AndroidAppOps {
                 throw new IllegalStateException("app launch did not reach foreground: " + match.packageName);
             }
         }
+        if (!result.has("request_submitted")) result.put("request_submitted", result.optBoolean("ok"));
+        if (!result.has("foreground_verified")) result.put("foreground_verified", result.optBoolean("foreground"));
         return result.put("action", action).put("app", match.label).put("package", match.packageName)
                 .put("screen_interactive", wake.optBoolean("interactive", true))
                 .put("keyguard_locked", wake.optBoolean("keyguard_locked", false));
