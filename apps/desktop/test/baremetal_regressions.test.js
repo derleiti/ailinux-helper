@@ -188,3 +188,80 @@ test('Vision readiness and epoch distinguish failed capture from a cached frame'
   assert.match(mod.exports.captureErrorMessage({ name: 'NotAllowedError', message: 'denied' }, 'source_picker'), /source_picker: NotAllowedError: denied/);
   assert.doesNotMatch(mod.exports.captureErrorMessage({}, 'frame_capture'), /\[object Object\]/);
 });
+
+test('late socket close and pending ticket cannot replace a newer or revoked transport', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../web/app.js'), 'utf8');
+  const start = source.indexOf('function endNativeDeviceSession()');
+  const end = source.indexOf('async function startAppHandoff()', start);
+  const guard = source.slice(source.indexOf('function currentTransport('), source.indexOf('async function handleServer('));
+  const instances = [];
+  class Socket {
+    static OPEN = 1;
+    constructor() { this.readyState = 1; instances.push(this); }
+  }
+  let pendingTicket;
+  let cleanupCalls = 0;
+  let closeCalls = 0;
+  const elements = {};
+  const ctx = {
+    ws: null, manualDisconnect: false, transportEpoch: 0, connectPromise: null,
+    deviceSessionCleanup: Promise.resolve(), serverMessageQueue: Promise.resolve(),
+    workspaceAttached: false, resumeToken: 'test-resume-credential', pairCode: '',
+    location: { protocol: 'https:', host: 'example.invalid' }, WebSocket: Socket,
+    EXECUTOR_VERSION: 'test', document: { hidden: false },
+    nativeHelper: { uiEndDeviceSession: async () => { cleanupCalls++; } },
+    websocketSocketTicket: async () => 'test-ticket', status() {}, startHeartbeat() {},
+    stopHeartbeat() { closeCalls++; }, requestWakeLock() {}, scheduleReconnect() {},
+    $: id => elements[id] ||= {}, handleServer: async () => {},
+  };
+  vm.runInNewContext(guard + source.slice(start, end), ctx);
+  await ctx.openWorkspaceSocket();
+  assert.equal(instances.length, 1);
+  const first = ctx.ws;
+  first.onclose();
+  await ctx.deviceSessionCleanup;
+  await ctx.openWorkspaceSocket();
+  assert.equal(instances.length, 2);
+  const second = ctx.ws;
+  first.onclose();
+  assert.equal(ctx.ws, second);
+  assert.equal(cleanupCalls, 1);
+  assert.equal(closeCalls, 1);
+  second.onclose();
+  await ctx.deviceSessionCleanup;
+  ctx.websocketSocketTicket = () => new Promise(resolve => { pendingTicket = resolve; });
+  const opening = ctx.openWorkspaceSocket();
+  // Wait for cleanup/queue awaits, not a real timer or network.
+  for (let i=0; i<10 && !pendingTicket; i++) await Promise.resolve();
+  assert.equal(typeof pendingTicket, 'function');
+  ctx.manualDisconnect = true;
+  ctx.transportEpoch++;
+  pendingTicket('late-ticket');
+  await opening;
+  assert.equal(ctx.ws, null);
+  assert.equal(instances.length, 2);
+});
+
+test('native Vision cannot silently restart after stopping or losing local capture', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  const start = source.indexOf("  ipcMain.handle('ailinux-helper:vision-start'");
+  const end = source.indexOf("  ipcMain.handle('ailinux:shell-status'", start);
+  const handlers = {};
+  let starts = 0;
+  const vision = {
+    active: false, streamReady: false, captureGeneration: 1,
+    start: async () => { starts++; return { active: true }; },
+    observe: async () => ({}), screenshot: async () => ({}),
+  };
+  vm.runInNewContext(source.slice(start,end), {
+    ipcMain: { handle: (name, fn) => { handlers[name]=fn; } },
+    assertTrustedIpc() {}, deviceShare: {screenObserve: true}, liveVision: vision,
+  });
+  for (const name of ['vision-start','vision-observe','screenshot']) {
+    await assert.rejects(handlers['ailinux-helper:'+name]({},{}), /locally/);
+  }
+  assert.equal(starts,0);
+  vision.streamReady = true;
+  await handlers['ailinux-helper:vision-start']({},{});
+  assert.equal(starts,1);
+});
