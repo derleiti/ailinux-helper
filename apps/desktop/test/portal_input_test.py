@@ -136,4 +136,37 @@ class PortalAuthorizationTest(unittest.TestCase):
             close.assert_called_once_with("/session/test")
 
 
+    def test_absolute_mapping_uses_monitor_origin_and_logical_scale(self):
+        mapping = {"native_size": [3840, 2160], "logical_size": [1920, 1080],
+                   "position": [-1920, 0]}
+        streams = [(7, {"source_type": 1, "position": [-1920, 0], "size": [1920, 1080]}),
+                   (8, {"source_type": 1, "position": [0, 0], "size": [1920, 1080]})]
+        self.assertEqual(bridge.mapping_point(mapping, streams, 2000, 1000), (7, 1000.0, 500.0))
+        for bad in ([], streams[1:], streams + streams[:1],
+                    [(7, {"source_type": 2, "position": [-1920, 0], "size": [1920, 1080]})],
+                    [(7, {"source_type": 1, "size": [1920, 1080]})]):
+            with self.assertRaises(ValueError):
+                bridge.mapping_point(mapping, bad, 20, 20)
+        for x, y in ((-1, 0), (3840, 0), (0, 2160)):
+            with self.assertRaises(ValueError):
+                bridge.mapping_point(mapping, streams, x, y)
+
+    def test_pointer_without_mapping_never_opens_portal(self):
+        with patch.object(bridge, "requested_mapping", None):
+            with self.assertRaisesRegex(ValueError, "selected locally"):
+                bridge.pointer_to(1, 1)
+        self.session.assert_not_called()
+
+    def test_pointer_uses_absolute_stream_only(self):
+        mapping = {"native_size": [2560, 1440], "logical_size": [2560, 1440], "position": [1920, 0]}
+        streams = [(42, {"source_type": 1, "position": [1920, 0], "size": [2560, 1440]})]
+        from unittest.mock import Mock
+        portal = SimpleNamespace(NotifyPointerMotionAbsolute=Mock())
+        dbus = SimpleNamespace(Dictionary=lambda *a, **k: {}, UInt32=int, Double=float)
+        with patch.object(bridge, "requested_mapping", mapping), patch.object(bridge, "session_streams", streams), patch.object(bridge, "portal", portal), patch.object(bridge, "dbus", dbus):
+            bridge.pointer_to(300, 400)
+            portal.NotifyPointerMotionAbsolute.assert_called_once_with("test-session", {}, 42, 300.0, 400.0)
+
+
+
 if __name__ == '__main__': unittest.main()
