@@ -161,25 +161,47 @@ public final class DeviceControlService extends AccessibilityService {
         try {
             current = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
             if (current == null) current = findFocusedNode(root);
-            if (current == null) current = findFirstFocusable(root);
-            if (current == null) throw new IllegalStateException("no focusable Android TV element is available");
-            next = current.focusSearch(direction);
-            String strategy = "focus_search";
-            if (next == null) {
-                next = spatialFocusCandidate(root, current, direction);
-                strategy = "spatial_fallback";
+            if (current == null) {
+                current = findFirstFocusable(root);
+                if (current == null) throw new IllegalStateException("no focusable Android TV element is available");
+                String recovered = requestNodeFocus(current);
+                if (recovered != null) return focusResult(key, "focus_recovery", recovered);
             }
-            if (next == null) throw new IllegalStateException("no focus target in requested direction: " + key);
-            boolean focused = next.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
-            if (!focused) focused = next.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
-            if (!focused) throw new IllegalStateException("Android rejected focus move: " + key);
-            return new JSONObject().put("ok", true).put("action", "key").put("key", key)
-                    .put("focus_moved", true).put("focus_strategy", strategy);
+            next = current.focusSearch(direction);
+            String method = requestNodeFocus(next);
+            if (method != null) return focusResult(key, "focus_search", method);
+            // Custom-rendered TV applications often return a node from
+            // focusSearch that rejects focus. Try a distinct spatial candidate
+            // before failing, without synthesizing a click or raw system key.
+            AccessibilityNodeInfo fallback = spatialFocusCandidate(root, current, direction, next);
+            try {
+                method = requestNodeFocus(fallback);
+                if (method != null) return focusResult(key, "spatial_fallback", method);
+            } finally { if (fallback != null) fallback.recycle(); }
+            throw new IllegalStateException("Android rejected focus move: " + key + "; no usable accessible target in requested direction");
         } finally {
             if (next != null) next.recycle();
             if (current != null) current.recycle();
             root.recycle();
         }
+    }
+
+    private static String requestNodeFocus(AccessibilityNodeInfo node) {
+        if (node == null || !node.isEnabled() || !node.isVisibleToUser()) return null;
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        if (bounds.isEmpty()) return null;
+        if (node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) return "input_focus";
+        if (node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)) return "accessibility_focus";
+        return null;
+    }
+
+    private static JSONObject focusResult(String key, String strategy, String method) throws Exception {
+        return new JSONObject().put("ok", true).put("action", "key").put("key", key)
+                .put("focus_moved", "input_focus".equals(method))
+                .put("accessibility_focus_moved", "accessibility_focus".equals(method))
+                .put("focus_strategy", strategy).put("focus_method", method)
+                .put("outcome_verified", false);
     }
 
     private JSONObject activateFocusedOrIme(String key) throws Exception {
@@ -257,7 +279,7 @@ public final class DeviceControlService extends AccessibilityService {
         return null;
     }
 
-    private static AccessibilityNodeInfo spatialFocusCandidate(AccessibilityNodeInfo root, AccessibilityNodeInfo current, int direction) {
+    private static AccessibilityNodeInfo spatialFocusCandidate(AccessibilityNodeInfo root, AccessibilityNodeInfo current, int direction, AccessibilityNodeInfo excluded) {
         Rect origin = new Rect();
         current.getBoundsInScreen(origin);
         if (origin.isEmpty()) return null;
@@ -267,7 +289,7 @@ public final class DeviceControlService extends AccessibilityService {
         long bestScore = Long.MAX_VALUE;
         int ox = origin.centerX(), oy = origin.centerY();
         for (AccessibilityNodeInfo candidate : candidates) {
-            if (candidate.equals(current)) { candidate.recycle(); continue; }
+            if (candidate.equals(current) || (excluded != null && candidate.equals(excluded))) { candidate.recycle(); continue; }
             Rect b = new Rect(); candidate.getBoundsInScreen(b);
             if (b.isEmpty()) { candidate.recycle(); continue; }
             int dx = b.centerX() - ox, dy = b.centerY() - oy;
@@ -280,7 +302,7 @@ public final class DeviceControlService extends AccessibilityService {
                 default: primary = 1; secondary = Math.abs(dx) + Math.abs(dy); break;
             }
             if (primary <= 0) { candidate.recycle(); continue; }
-            long score = (long) primary * 10000L + (long) secondary * 25L + Math.abs((long) dx) + Math.abs((long) dy);
+            long score = (candidate.isFocusable() ? 0L : 1000000000L) + (long) primary * 10000L + (long) secondary * 25L + Math.abs((long) dx) + Math.abs((long) dy);
             if (score < bestScore) {
                 if (best != null) best.recycle();
                 best = candidate; bestScore = score;
