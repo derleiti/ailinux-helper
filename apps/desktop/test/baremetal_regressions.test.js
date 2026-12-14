@@ -126,3 +126,20 @@ test('AT-SPI adapter returns unavailable without a desktop session bus', t => {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).available, false);
 });
+
+test('clipboard IPC awaits modern asynchronous Electron methods and preserves text', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  const start = source.indexOf("  ipcMain.handle('ailinux-helper:clipboard-read'");
+  const end = source.indexOf("  ipcMain.handle('ailinux-helper:device-info'", start);
+  const handlers = {};
+  const deviceShare = { clipboardRead: true, clipboardWrite: true };
+  let content = 'A\nB ä';
+  const clipboard = { readText: async () => content, writeText: async value => { content = value; } };
+  const ctx = { ipcMain: { handle: (name, fn) => { handlers[name] = fn; } }, clipboard, deviceShare, assertTrustedIpc() {}, process, Buffer };
+  vm.runInNewContext(source.slice(start, end), ctx);
+  assert.equal(await handlers['ailinux-helper:clipboard-read']({}), 'A\nB ä');
+  await handlers['ailinux-helper:clipboard-write']({}, 'new\ntext');
+  assert.equal(await handlers['ailinux-helper:clipboard-read']({}), 'new\ntext');
+  deviceShare.clipboardRead = false;
+  await assert.rejects(handlers['ailinux-helper:clipboard-read']({}), /not shared/);
+});

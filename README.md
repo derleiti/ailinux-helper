@@ -4,7 +4,7 @@
 
 **Current published release: 2.91.2** · Android · Linux · Windows · macOS · Browser/PWA fallback.
 
-**Development line: 2.90.37** adds the dedicated Android TV target (`me.ailinux.workspace.tv`) while keeping the phone/tablet Android app separate.
+**Development line: 2.91.3** contains the bare-metal follow-up; see issue #21 for hardware acceptance.
 
 AILinux Helper is the endpoint companion for TriForce and Loom. It exposes only the local capabilities a user explicitly shares and keeps device execution separate from the remote control plane.
 

@@ -37,6 +37,7 @@ let lastNotifiedState = '';
 let statusTimer = null;
 let liveVision = null;
 let computerControlConfirmed = false;
+let deviceSessionGeneration = 0;
 
 let deviceShare = {
   clipboardRead: false,
@@ -167,7 +168,11 @@ async function publicResourceInventory() {
 
 function updateDeviceShare(patch = {}) {
   const allowed = ['clipboardRead', 'clipboardWrite', 'screenObserve', 'systemObserve', 'systemControl', 'computerControl', 'resourceAdvertise', 'computeAdvertise', 'mcpAdvertise'];
-  for (const key of allowed) if (Object.prototype.hasOwnProperty.call(patch, key)) deviceShare[key] = patch[key] === true;
+  for (const key of allowed) if (Object.prototype.hasOwnProperty.call(patch, key)) {
+    const value = patch[key] === true;
+    if (deviceShare[key] !== value) deviceSessionGeneration++;
+    deviceShare[key] = value;
+  }
   if (deviceShare.computeAdvertise && !shellBackends.backendAvailable('docker')[0]) deviceShare.computeAdvertise = false;
   if (Object.prototype.hasOwnProperty.call(patch, 'computerControl') && patch.computerControl !== true) {
     computerControlConfirmed = false;
@@ -347,35 +352,35 @@ function registerHelperIpc() {
     helperLog('deep_link_pair_code_consumed', { delivered: Boolean(code) });
     return { pair_code: code };
   });
-  ipcMain.handle('ailinux-helper:ui-clipboard-write', (event, text) => {
+  ipcMain.handle('ailinux-helper:ui-clipboard-write', async (event, text) => {
     assertTrustedIpc(event);
     const value = String(text ?? '').slice(0, 1024 * 1024);
-    clipboard.writeText(value);
+    await clipboard.writeText(value);
     return { ok: true, bytes: Buffer.byteLength(value, 'utf8') };
   });
-  ipcMain.handle('ailinux-helper:clipboard-read', (event) => {
+  ipcMain.handle('ailinux-helper:clipboard-read', async (event) => {
     assertTrustedIpc(event);
     if (!deviceShare.clipboardRead) throw new Error('clipboard read is not shared');
     // Keep only structured-clone-safe UTF-8 text across IPC. On Linux some
     // Wayland clipboard owners expose a text MIME buffer rather than readText.
     try {
-      return String(clipboard.readText() ?? '').slice(0, 1024 * 1024);
+      return String((await clipboard.readText()) ?? '').slice(0, 1024 * 1024);
     } catch (error) {
       if (process.platform !== 'linux') throw error;
-      const formats = clipboard.availableFormats();
+      const formats = await clipboard.availableFormats();
       for (const format of ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain']) {
         if (!formats.includes(format)) continue;
-        const buffer = clipboard.readBuffer(format);
+        const buffer = await clipboard.readBuffer(format);
         if (Buffer.isBuffer(buffer)) return buffer.toString('utf8').slice(0, 1024 * 1024);
       }
       throw new Error('Clipboard text could not be read: ' + String(error?.message || error));
     }
   });
-  ipcMain.handle('ailinux-helper:clipboard-write', (event, text) => {
+  ipcMain.handle('ailinux-helper:clipboard-write', async (event, text) => {
     assertTrustedIpc(event);
     if (!deviceShare.clipboardWrite) throw new Error('clipboard write is not shared');
     const value = String(text ?? '').slice(0, 1024 * 1024);
-    clipboard.writeText(value);
+    await clipboard.writeText(value);
     return { ok: true, bytes: Buffer.byteLength(value, 'utf8') };
   });
   ipcMain.handle('ailinux-helper:device-info', async (event) => {
@@ -385,49 +390,54 @@ function registerHelperIpc() {
   });
   ipcMain.handle('ailinux-helper:process-ops', async (event, args) => {
     assertTrustedIpc(event);
+    const generation = deviceSessionGeneration;
     const payload = args && typeof args === 'object' ? args : {};
     const mutating = String(payload.action || 'list') === 'signal';
     if (mutating && !deviceShare.systemControl) throw new Error('system control is not shared');
     if (!mutating && !deviceShare.systemObserve && !deviceShare.systemControl) throw new Error('system inspection is not shared');
     if (mutating && !(await confirmPrivilegedAction('control process ' + String(payload.pid || ''), 'A local process will receive a signal.'))) return { ok: false, error: 'cancelled by user' };
-    if (mutating && !deviceShare.systemControl) throw new Error('control was revoked while awaiting confirmation');
+    if (mutating && (!deviceShare.systemControl || generation !== deviceSessionGeneration)) throw new Error('control was revoked while awaiting confirmation');
     return portableRuntime.processOps(payload);
   });
   ipcMain.handle('ailinux-helper:service-ops', async (event, args) => {
     assertTrustedIpc(event);
+    const generation = deviceSessionGeneration;
     const payload = args && typeof args === 'object' ? args : {};
     const action = String(payload.action || 'list');
     const mutating = ['start', 'stop', 'restart'].includes(action);
     if (mutating && !deviceShare.systemControl) throw new Error('system control is not shared');
     if (!mutating && !deviceShare.systemObserve && !deviceShare.systemControl) throw new Error('system inspection is not shared');
     if (mutating && !(await confirmPrivilegedAction(action + ' service ' + String(payload.service || ''), 'A local operating-system service will be changed.'))) return { ok: false, error: 'cancelled by user' };
-    if (mutating && !deviceShare.systemControl) throw new Error('control was revoked while awaiting confirmation');
+    if (mutating && (!deviceShare.systemControl || generation !== deviceSessionGeneration)) throw new Error('control was revoked while awaiting confirmation');
     return portableRuntime.serviceOps(payload);
   });
   ipcMain.handle('ailinux-helper:app-ops', async (event, args) => {
     assertTrustedIpc(event);
+    const generation = deviceSessionGeneration;
     if (!deviceShare.systemControl) throw new Error('application control is not shared');
     const payload = args && typeof args === 'object' ? args : {};
     const action = String(payload.action || 'list');
     if (action !== 'list' && !(await confirmPrivilegedAction(action + ' application ' + String(payload.app || ''), 'A local desktop application will be controlled.'))) return { ok: false, error: 'cancelled by user' };
-    if (action !== 'list' && !deviceShare.systemControl) throw new Error('control was revoked while awaiting confirmation');
+    if (action !== 'list' && (!deviceShare.systemControl || generation !== deviceSessionGeneration)) throw new Error('control was revoked while awaiting confirmation');
     const result = await portableRuntime.appOps(payload);
     if (action !== 'list') liveVision?.noteInteraction();
     return result;
   });
   ipcMain.handle('ailinux-helper:window-ops', async (event, args) => {
     assertTrustedIpc(event);
+    const generation = deviceSessionGeneration;
     if (!deviceShare.computerControl) throw new Error('computer control is not shared');
     const payload = args && typeof args === 'object' ? args : {};
     const action = String(payload.action || 'list');
     if (action !== 'list' && !(await confirmPrivilegedAction(action + ' desktop window', 'The AI will control a visible desktop window.'))) return { ok: false, error: 'cancelled by user' };
-    if (action !== 'list' && !deviceShare.computerControl) throw new Error('control was revoked while awaiting confirmation');
+    if (action !== 'list' && (!deviceShare.computerControl || generation !== deviceSessionGeneration)) throw new Error('control was revoked while awaiting confirmation');
     const result = await portableRuntime.windowOps(payload);
     if (action !== 'list') liveVision?.noteInteraction();
     return result;
   });
   ipcMain.handle('ailinux-helper:computer-input', async (event, args) => {
     assertTrustedIpc(event);
+    const generation = deviceSessionGeneration;
     if (!deviceShare.computerControl) throw new Error('computer control is not shared');
     if (!computerControlConfirmed) {
       const allowed = await confirmPrivilegedAction(
@@ -435,7 +445,7 @@ function registerHelperIpc() {
         'After this one-time confirmation, bounded AI input calls are allowed until computer control is disabled or the Helper exits. Wayland may show an additional system Remote Desktop permission dialog.'
       );
       if (!allowed) return { ok: false, error: 'cancelled by user' };
-      if (!deviceShare.computerControl) throw new Error('computer control was revoked while awaiting confirmation');
+      if (!deviceShare.computerControl || generation !== deviceSessionGeneration) throw new Error('computer control was revoked while awaiting confirmation');
       computerControlConfirmed = true;
       helperLog('computer_control_confirmed', { adapter: portableRuntime.inputAdapter() });
     }
@@ -458,6 +468,7 @@ function registerHelperIpc() {
   });
   ipcMain.handle('ailinux-helper:ui-end-device-session', (event) => {
     assertTrustedIpc(event);
+    deviceSessionGeneration++;
     computerControlConfirmed = false;
     portableRuntime.stopPortalInput();
     liveVision?.revoke();
