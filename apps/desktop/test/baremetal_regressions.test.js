@@ -40,7 +40,7 @@ test('Vision observe reports age of cached frame rather than its initial zero', 
   const ctx = { module: mod, exports: mod.exports, require: name => name === 'electron' ? {} : require(name), process, Buffer, Date, setTimeout, clearTimeout };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), ctx, { filename });
   const vision = new mod.exports.DesktopLiveVision({ desktopCapturer: {}, screen: { getPrimaryDisplay: () => ({ size: { width: 2560, height: 1440 } }) } });
-  vision.active = true; vision.frameId = 7; vision.sceneId = 3;
+  vision.active = true; vision.streamReady = true; vision.frameId = 7; vision.sceneId = 3;
   vision.frame = { frame_id: 7, scene_id: 3, timestamp_ms: Date.now() - 1500, frame_age_ms: 0, width: 960, height: 540, native_width: 1920, native_height: 1080, data: 'test', mime: 'image/jpeg' };
   const out = await vision.observe({ visual: false });
   assert.ok(out.frame_age_ms >= 1400);
@@ -162,9 +162,29 @@ test('new display selection waits for a new frame and ignores old capture failur
   assert.equal(vision.active, true);
   assert.equal(vision.captureBusy, true);
   vision.frame = { timestamp_ms: Date.now(), data: 'new frame' };
+  vision.streamReady = true;
   calls[1].resolve(vision.frame);
   assert.equal((await current).capture_ready, true);
   assert.equal(vision.captureBusy, false);
   assert.equal(vision.frame.data, 'new frame');
   vision.revoke();
+});
+
+test('Vision readiness and epoch distinguish failed capture from a cached frame', () => {
+  const filename = path.join(__dirname, '../live_vision.js');
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module: mod, exports: mod.exports, require: name => name === 'electron' ? {} : require(name), process, Buffer, Date, setTimeout, clearTimeout }, { filename });
+  const vision = new mod.exports.DesktopLiveVision({ desktopCapturer: {}, screen: { getPrimaryDisplay: () => ({ size: { width: 1920, height: 1080 } }) } });
+  vision.active = true;
+  vision.frame = { timestamp_ms: Date.now(), data: 'old', capture_latency_ms: 20, jpeg_bytes: 123 };
+  assert.equal(vision.status().capture_ready, false);
+  vision.streamReady = true;
+  assert.equal(vision.status().capture_ready, true);
+  assert.equal(vision.status().jpeg_bytes, 123);
+  const epoch = vision.status().capture_epoch;
+  vision.revoke();
+  assert.notEqual(vision.status().capture_epoch, epoch);
+  assert.equal(vision.status().capture_ready, false);
+  assert.match(mod.exports.captureErrorMessage({ name: 'NotAllowedError', message: 'denied' }, 'source_picker'), /source_picker: NotAllowedError: denied/);
+  assert.doesNotMatch(mod.exports.captureErrorMessage({}, 'frame_capture'), /\[object Object\]/);
 });
