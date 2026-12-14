@@ -3,6 +3,11 @@ import org.junit.Test;
 import java.util.Set;
 import static org.junit.Assert.*;
 public class QuestShareStatusTest {
+    @Test public void onlyChangedGrantsInvalidateAcceptedWork(){
+        for(int old=0;old<16;old++)for(int next=0;next<16;next++){
+            assertEquals(old!=next,QuestShareStatus.grantsChanged((next&1)!=0,(next&2)!=0,(next&4)!=0,(next&8)!=0,(old&1)!=0,(old&2)!=0,(old&4)!=0,(old&8)!=0));
+        }
+    }
     @Test public void activeHidAnnouncesInputButAckIsNotReadback(){
         QuestShareStatus s=new QuestShareStatus();
         s.sent(Set.of("computer_input","vision_observe"),100);
