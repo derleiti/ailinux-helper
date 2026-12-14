@@ -31,6 +31,7 @@ class DesktopLiveVision {
     this.streamReady = false;
     this.lastError = '';
     this.captureErrors = 0;
+    this.captureGeneration = 0;
     this.config = { maxEdge: 960, quality: 48, idleFps: 2, activeFps: 10 };
   }
 
@@ -51,10 +52,11 @@ class DesktopLiveVision {
   }
 
   async start(args = {}) {
+    const generation = this.captureGeneration;
     this.configure(args);
     this.active = true;
     this.lastError = '';
-    this.noteInteraction();
+    this.boostUntil = Date.now() + 1600;
     try {
       await this._capture();
     } catch (error) {
@@ -63,6 +65,7 @@ class DesktopLiveVision {
       this._event('capture_error', { error: this.lastError });
       throw error;
     }
+    if (generation !== this.captureGeneration) throw new Error('display grant revoked during capture start');
     this._schedule(0);
     this._event('vision_started', { backend: 'persistent-display-media' });
     return this.status();
@@ -78,9 +81,36 @@ class DesktopLiveVision {
     return this.status();
   }
 
+  revoke() {
+    this.captureGeneration++;
+    this.stop();
+    const previous = this.captureWindow;
+    this.captureWindow = null;
+    this.streamReady = false;
+    this.frame = null;
+    this.lastHash = '';
+    if (previous && !previous.isDestroyed()) {
+      try { previous.destroy(); } catch {}
+    }
+    return this.status();
+  }
+
   noteInteraction() {
     this.boostUntil = Date.now() + 1600;
     if (this.active) this._schedule(0);
+  }
+
+  displayMapping() {
+    const frame = this.frame;
+    if (!frame || typeof this.screen.getAllDisplays !== 'function') return { verified: false, reason: 'no captured display geometry' };
+    const matches = this.screen.getAllDisplays().filter(d =>
+      Math.abs(Math.round(d.size.width * d.scaleFactor) - frame.native_width) <= 1 &&
+      Math.abs(Math.round(d.size.height * d.scaleFactor) - frame.native_height) <= 1);
+    if (matches.length !== 1 || frame.capture_surface === 'window') return { verified: false, reason: 'captured display cannot be uniquely identified' };
+    const display = matches[0], primary = this.screen.getPrimaryDisplay();
+    return { verified: false, candidate_display_id: String(display.id), primary_candidate: display.id === primary.id,
+      logical_bounds: display.bounds, scale_factor: display.scaleFactor,
+      reason: 'geometry match only; pointer mapping requires hardware verification' };
   }
 
   status() {
@@ -108,12 +138,14 @@ class DesktopLiveVision {
       stream_ready: this.streamReady,
       last_error: this.lastError || '',
       capture_errors: this.captureErrors,
-      scene: { available: false, adapter: process.platform, reason: 'native accessibility adapter not attached yet' },
+      display_mapping: this.displayMapping(),
+      scene: { available: false, adapter: process.platform, reason: process.platform === 'linux' ? 'request computer_observe for an optional AT-SPI scene' : 'native accessibility adapter unavailable' },
     };
   }
 
   async observe(args = {}) {
     if (!this.active) throw new Error('live vision is stopped; call vision_start first');
+    const generation = this.captureGeneration;
     const after = Number.isFinite(Number(args.after_frame_id)) ? Number(args.after_frame_id) : -1;
     const waitMs = Math.round(this._clamp(args.wait_ms, 0, 1500, 0));
     if (!this.frame || (after >= 0 && this.frameId <= after)) {
@@ -121,6 +153,7 @@ class DesktopLiveVision {
       if (after >= 0 && this.frameId <= after && waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs));
       if (after >= 0 && this.frameId <= after) await this._capture();
     }
+    if (generation !== this.captureGeneration || !this.active) throw new Error('display observation revoked');
     if (!this.frame) throw new Error('live vision has not produced a frame yet');
     const visual = args.visual !== false;
     const status = this.status();
@@ -131,7 +164,9 @@ class DesktopLiveVision {
   }
 
   async screenshot() {
+    const generation = this.captureGeneration;
     if (!this.frame || Date.now() - this.frame.timestamp_ms > 1000) await this._capture();
+    if (generation !== this.captureGeneration) throw new Error('display observation revoked');
     if (!this.frame) throw new Error('no screen capture source available');
     return { ...this.frame, frame_age_ms: Math.max(0, Date.now() - this.frame.timestamp_ms), fallback: true, source: `electron-persistent-display-media-${process.platform}` };
   }
@@ -181,7 +216,7 @@ class DesktopLiveVision {
     this.captureSessionConfigured = true;
   }
 
-  async _ensureCaptureStream() {
+  async _ensureCaptureStream(generation) {
     if (this.captureWindow && !this.captureWindow.isDestroyed() && this.streamReady) return;
     this._configureCaptureSession();
     if (this.captureWindow && !this.captureWindow.isDestroyed()) {
@@ -200,12 +235,15 @@ class DesktopLiveVision {
         devTools: false,
       },
     });
-    this.captureWindow.on('closed', () => {
+    const capture = this.captureWindow;
+    capture.on('closed', () => {
+      if (this.captureWindow !== capture) return;
       this.captureWindow = null;
       this.streamReady = false;
     });
-    await this.captureWindow.loadFile(path.join(__dirname, 'capture.html'));
-    const meta = await this.captureWindow.webContents.executeJavaScript(`(async () => {
+    await capture.loadFile(path.join(__dirname, 'capture.html'));
+    if (generation !== this.captureGeneration || capture !== this.captureWindow) throw new Error('display grant revoked');
+    const meta = await capture.webContents.executeJavaScript(`(async () => {
       if (window.__ailinuxStream && window.__ailinuxStream.getVideoTracks().some(t => t.readyState === 'live')) {
         const v = document.getElementById('v');
         return { width: v.videoWidth || 0, height: v.videoHeight || 0, reused: true };
@@ -224,6 +262,7 @@ class DesktopLiveVision {
       track?.addEventListener('ended', () => { window.__ailinuxStreamEnded = true; });
       return { width: v.videoWidth || 0, height: v.videoHeight || 0, reused: false };
     })()`, true);
+    if (generation !== this.captureGeneration || capture !== this.captureWindow) throw new Error('display grant revoked');
     this.streamReady = true;
     this._event('capture_stream_ready', meta || {});
   }
@@ -231,8 +270,10 @@ class DesktopLiveVision {
   async _capture() {
     if (this.captureBusy) return this.frame;
     this.captureBusy = true;
+    const generation = this.captureGeneration;
     try {
-      await this._ensureCaptureStream();
+      await this._ensureCaptureStream(generation);
+      if (generation !== this.captureGeneration) throw new Error('display grant revoked');
       if (!this.captureWindow || this.captureWindow.isDestroyed()) throw new Error('capture renderer unavailable');
       const maxEdge = this.config.maxEdge;
       const quality = this.config.quality / 100;
@@ -253,6 +294,7 @@ class DesktopLiveVision {
         ctx.drawImage(v, 0, 0, width, height);
         return { data: c.toDataURL('image/jpeg', ${quality}), width, height, native_width: nw, native_height: nh };
       })()`, true);
+      if (generation !== this.captureGeneration) throw new Error('display grant revoked');
       const data = String(raw?.data || '').replace(/^data:image\/jpeg;base64,/, '');
       if (!data) throw new Error('screen capture produced no JPEG data');
       const jpeg = Buffer.from(data, 'base64');
@@ -270,16 +312,17 @@ class DesktopLiveVision {
         height: Number(raw.height) || 0,
         native_width: Number(raw.native_width) || 0,
         native_height: Number(raw.native_height) || 0,
+        capture_surface: String(raw.capture_surface || "unknown"),
         frame_id: this.frameId,
         scene_id: this.sceneId,
         timestamp_ms: Date.now(),
         source: `electron-persistent-display-media-${process.platform}`,
         capture_backend: 'persistent-display-media',
-        scene: { available: false, adapter: process.platform, reason: 'native accessibility adapter not attached yet' },
+        scene: { available: false, adapter: process.platform, reason: process.platform === 'linux' ? 'request computer_observe for an optional AT-SPI scene' : 'native accessibility adapter unavailable' },
       };
       return this.frame;
     } catch (error) {
-      this.streamReady = false;
+      if (generation === this.captureGeneration) this.streamReady = false;
       this.captureErrors += 1;
       this.lastError = String(error?.message || error);
       throw error;

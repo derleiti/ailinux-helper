@@ -1,6 +1,6 @@
 {
   "name": "@ailinux/helper-desktop",
-  "version": "2.91.2",
+  "version": "2.91.3",
   "private": true,
   "description": "AILinux Helper cross-platform device companion for Linux, Windows and macOS",
   "main": "main.js",
@@ -99,6 +99,10 @@
       {
         "from": "kwin_dbus_reply.py",
         "to": "kwin_dbus_reply.py"
+      },
+      {
+        "from": "atspi_scene.py",
+        "to": "atspi_scene.py"
       }
     ],
     "executableName": "ailinux-helper",

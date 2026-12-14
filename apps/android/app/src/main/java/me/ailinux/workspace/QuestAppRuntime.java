@@ -11,6 +11,10 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.view.View;
 import android.view.Window;
 import org.json.JSONArray;
@@ -36,7 +40,72 @@ final class QuestAppRuntime {
     private static volatile WeakReference<Activity> topResumed = new WeakReference<>(null);
     private static volatile WeakReference<Activity> windowFocused = new WeakReference<>(null);
 
+    private static volatile PendingLaunch pending;
+    private static volatile WeakReference<TextView> pendingLabel = new WeakReference<>(null);
+    private static volatile WeakReference<Button> pendingButton = new WeakReference<>(null);
+    private static final long PENDING_MS = 30000L;
+
+    private static final class PendingLaunch {
+        final Launcher launcher;
+        final long generation, deadline;
+        final java.util.function.BooleanSupplier sessionActive;
+        PendingLaunch(Launcher launcher, long generation, java.util.function.BooleanSupplier sessionActive) {
+            this.launcher = launcher; this.generation = generation; this.sessionActive = sessionActive;
+            this.deadline = SystemClock.elapsedRealtime() + PENDING_MS;
+        }
+        boolean valid() {
+            return SystemClock.elapsedRealtime() < deadline && grant.matches(generation) && sessionActive.getAsBoolean();
+        }
+    }
+
     private QuestAppRuntime() { }
+
+    private static void clearPending() {
+        pending = null;
+        new Handler(Looper.getMainLooper()).post(QuestAppRuntime::refreshPendingUi);
+    }
+
+    private static void refreshPendingUi() {
+        PendingLaunch request = pending;
+        if (request != null && !request.valid()) { pending = null; request = null; }
+        TextView label = pendingLabel.get();
+        Button button = pendingButton.get();
+        if (label != null) label.setText(request == null ? "No pending app launch"
+                : "AI requested: " + request.launcher.label + " (local confirmation required)");
+        if (button != null) button.setEnabled(request != null);
+    }
+
+    static void addLaunchConfirmation(Activity activity, LinearLayout layout) {
+        TextView label = new TextView(activity);
+        label.setTextColor(0xffb8c1cc);
+        Button button = new Button(activity);
+        button.setText("Confirm requested app launch");
+        pendingLabel = new WeakReference<>(label);
+        pendingButton = new WeakReference<>(button);
+        layout.addView(label); layout.addView(button);
+        button.setOnClickListener(v -> {
+            PendingLaunch request = pending;
+            pending = null;
+            refreshPendingUi();
+            if (request == null || !request.valid()) { label.setText("Launch request expired or was revoked."); return; }
+            try {
+                synchronized (grant) {
+                    if (!request.valid() || !isInteractive(activity) || !isUnlocked(activity) || !activePanel(activity))
+                        throw new IllegalStateException("Focus the unlocked Helper and request the app again.");
+                    activity.startActivity(launcherIntent(request.launcher));
+                }
+                label.setText("App launch submitted. Verify the headset display.");
+            } catch (RuntimeException error) { label.setText("App launch blocked: " + error.getClass().getSimpleName()); }
+        });
+        refreshPendingUi();
+    }
+
+    private static Intent launcherIntent(Launcher app) {
+        return new Intent(Intent.ACTION_MAIN).addCategory(app.category)
+                .setClassName(app.packageName, app.activityName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+    }
+
 
     static boolean isGranted(Context context) {
         return QuestControlPolicy.appGrant(HelperEdition.isQuest(context.getPackageName()), grant.isGranted());
@@ -44,11 +113,12 @@ final class QuestAppRuntime {
 
     static void setGranted(Context context, boolean value) {
         grant.set(QuestControlPolicy.appGrant(HelperEdition.isQuest(context.getPackageName()), value));
+        if (!value) clearPending();
     }
 
-    static void revoke() { grant.revoke(); }
+    static void revoke() { grant.revoke(); clearPending(); }
 
-    static void rotatePairing(Runnable closeOldPairing) { grant.rotatePairing(closeOldPairing); }
+    static void rotatePairing(Runnable closeOldPairing) { clearPending(); grant.rotatePairing(closeOldPairing); }
 
     static long captureGrant(Context context) {
         return HelperEdition.isQuest(context.getPackageName()) ? grant.snapshotIfGranted() : -1L;
@@ -58,6 +128,7 @@ final class QuestAppRuntime {
         if (HelperEdition.isQuest(activity.getPackageName())) {
             foreground = new WeakReference<>(activity);
             windowFocusChanged(activity, activity.hasWindowFocus());
+            refreshPendingUi();
         }
     }
 
@@ -101,7 +172,7 @@ final class QuestAppRuntime {
         return power != null && power.isInteractive();
     }
 
-    static JSONObject runtimeInfo(Context context, boolean inputReady, boolean remoteCompute) throws Exception {
+    static JSONObject runtimeInfo(Context context, boolean inputReady, boolean accessibilityControl, boolean remoteCompute) throws Exception {
         PackageManager pm = context.getPackageManager();
         Activity activeActivity=foreground.get();
         return new JSONObject()
@@ -117,6 +188,9 @@ final class QuestAppRuntime {
                 .put("shizuku", QuestShizukuSupport.status())
                 .put("app_launch_granted", isGranted(context))
                 .put("app_launch_requires_focused_helper", true)
+                .put("app_launch_local_confirmation_supported", true)
+                .put("system_home_available", accessibilityControl && DeviceControlService.supportsGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME))
+                .put("system_home_backend", "android_accessibility_only")
                 .put("helper_resumed", activeActivity != null)
                 .put("helper_top_resumed", activeActivity != null && topResumed.get() == activeActivity)
                 .put("helper_window_focused", activeActivity != null && windowFocused.get() == activeActivity)
@@ -149,20 +223,36 @@ final class QuestAppRuntime {
             }
             if (!sessionActive.getAsBoolean() || !grant.matches(acceptedGrant)) throw new IllegalStateException("Quest app grant or session changed");
             return new JSONObject().put("ok", true).put("apps", out).put("count", out.length())
-                    .put("scope", "visible_launchers").put("launch_requires_focused_helper", true);
+                    .put("scope", "visible_launchers").put("launch_requires_focused_helper", true)
+                    .put("local_confirmation_supported", true);
         }
         // Use the exact package from list. Never guess which app a partial label means.
         Launcher app = apps.get(args.optString("app", "").trim());
         if (app == null) throw new IllegalArgumentException("Use an exact visible package from app_ops list");
         FutureTask<JSONObject> launch = new FutureTask<>(() -> {
             Activity activity = foreground.get();
-            if (!QuestControlPolicy.canLaunch(grant.matches(acceptedGrant),
+            if (!sessionActive.getAsBoolean() || !grant.matches(acceptedGrant))
+                throw new IllegalStateException("Quest app launch is not shared or grant changed");
+            if (!isInteractive(context) || !isUnlocked(context))
+                throw new IllegalStateException("Wake and unlock the headset before requesting app launch");
+            if (!QuestControlPolicy.canLaunch(true,
                     activity != null && !activity.isFinishing() && !activity.isDestroyed(),
-                    activePanel(activity), isInteractive(context), isUnlocked(context)))
-                throw new IllegalStateException("Wake the headset, focus the Quest Helper panel and enable app launch first");
-            Intent intent = new Intent(Intent.ACTION_MAIN).addCategory(app.category)
-                    .setClassName(app.packageName, app.activityName)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                    activePanel(activity), true, true)) {
+                PendingLaunch request = new PendingLaunch(app, acceptedGrant, sessionActive);
+                pending = request;
+                refreshPendingUi();
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    if (pending == request) { pending = null; refreshPendingUi(); }
+                }, PENDING_MS);
+                return new JSONObject().put("ok", false).put("code", "QUEST_LAUNCH_LOCAL_CONFIRMATION_REQUIRED")
+                        .put("app", app.label).put("package", app.packageName)
+                        .put("request_submitted", false).put("foreground_verified", false)
+                        .put("pending_local_confirmation", true).put("expires_in_ms", PENDING_MS)
+                        .put("user_action", "Focus the Helper and press Confirm requested app launch. Do not retry automatically.");
+            }
+            pending = null;
+            refreshPendingUi();
+            Intent intent = launcherIntent(app);
             synchronized (grant) {
                 if (!sessionActive.getAsBoolean() || !grant.matches(acceptedGrant)) throw new IllegalStateException("Quest app grant or session changed");
                 if (!isInteractive(context) || !isUnlocked(context) || !activePanel(activity))

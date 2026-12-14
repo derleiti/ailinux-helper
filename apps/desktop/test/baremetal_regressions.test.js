@@ -82,3 +82,47 @@ test('Wayland text and drag bridge preserves newline/tab and releases the button
   if (r.error?.code === 'ENOENT') return t.skip('python3 not available');
   assert.equal(r.status, 0, r.stderr || String(r.error || ''));
 });
+
+test('display revocation clears cached frames and destroys authorized capture', async () => {
+  const filename = path.join(__dirname, '../live_vision.js');
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module: mod, exports: mod.exports, require: name => name === 'electron' ? {} : require(name), process, Buffer, Date, setTimeout, clearTimeout }, { filename });
+  const vision = new mod.exports.DesktopLiveVision({ desktopCapturer: {}, screen: { getPrimaryDisplay: () => ({ size: { width: 2560, height: 1440 } }) } });
+  let destroyed = false;
+  vision.active = true; vision.streamReady = true; vision.frame = { data: 'old', timestamp_ms: Date.now() };
+  vision.captureWindow = { isDestroyed: () => destroyed, destroy: () => { destroyed = true; } };
+  const state = vision.revoke();
+  assert.equal(destroyed, true);
+  assert.equal(state.active, false);
+  assert.equal(state.capture_ready, false);
+  assert.equal(vision.frame, null);
+  await assert.rejects(vision.observe({ visual: true }), /stopped/);
+});
+
+test('queued WebMCP work cannot execute on a closed or replaced transport', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../web/app.js'), 'utf8');
+  const start = source.indexOf('async function runQueuedToolCall(');
+  const end = source.indexOf('function queueToolCall(', start);
+  const old = { readyState: 1, send() {} }, next = { readyState: 1, send() {} };
+  let executed = 0;
+  const ctx = { ws: next, manualDisconnect: false, workspaceAttached: true, WebSocket: { OPEN: 1 }, execute: async () => { executed++; return {}; }, result: data => data };
+  vm.runInNewContext(source.slice(start, end), ctx);
+  const msg = { id: 1, params: { name: 'client_workspace_tool', arguments: { tool: 'computer_input' } } };
+  await ctx.runQueuedToolCall(msg, old);
+  assert.equal(executed, 0);
+  ctx.workspaceAttached = false;
+  await ctx.runQueuedToolCall(msg, next);
+  assert.equal(executed, 0);
+  ctx.workspaceAttached = true;
+  await ctx.runQueuedToolCall(msg, next);
+  assert.equal(executed, 1);
+});
+
+test('AT-SPI adapter returns unavailable without a desktop session bus', t => {
+  if (process.platform !== 'linux') return;
+  const env = { ...process.env }; delete env.DBUS_SESSION_BUS_ADDRESS;
+  const r = spawnSync('python3', [path.join(__dirname, '../atspi_scene.py')], { encoding: 'utf8', env, timeout: 5000 });
+  if (r.error?.code === 'ENOENT') return t.skip('python3 not available');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).available, false);
+});

@@ -11,6 +11,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -61,7 +63,8 @@ final class AndroidAppOps {
             out.put(new JSONObject().put("app", app.label).put("package", app.packageName));
             if (out.length() >= 200) break;
         }
-        return new JSONObject().put("ok", true).put("apps", out).put("count", out.length());
+        return new JSONObject().put("ok", true).put("apps", out).put("count", out.length())
+                .put("scope", "visible_launchers");
     }
 
     private static JSONObject launch(Context context, String requested, String action) throws Exception {
@@ -73,12 +76,12 @@ final class AndroidAppOps {
         JSONObject result = null;
         Exception directFailure = null;
         try {
-            Intent launch = pm.getLaunchIntentForPackage(match.packageName);
+            boolean tv = context.getPackageName().endsWith(".tv");
+            Intent launch = tv ? pm.getLeanbackLaunchIntentForPackage(match.packageName) : null;
+            if (launch == null) launch = pm.getLaunchIntentForPackage(match.packageName);
             if (launch == null) {
-                launch = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(match.packageName);
-                ResolveInfo resolved = pm.resolveActivity(launch, PackageManager.MATCH_DEFAULT_ONLY);
-                if (resolved == null || resolved.activityInfo == null) throw new IllegalStateException("app has no launchable activity: " + match.packageName);
-                launch.setClassName(resolved.activityInfo.packageName, resolved.activityInfo.name);
+                launch = new Intent(Intent.ACTION_MAIN).addCategory(match.category)
+                        .setClassName(match.packageName, match.activityName);
             }
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             context.startActivity(launch);
@@ -99,6 +102,8 @@ final class AndroidAppOps {
         }
         if (result == null) {
             if (Build.VERSION.SDK_INT >= 31 && DeviceControlService.isReady()) {
+                long matches = launcherApps(pm).stream().filter(app -> app.label.equalsIgnoreCase(match.label)).count();
+                if (matches != 1) throw new IllegalStateException("launcher fallback label is ambiguous; use the local app launcher");
                 result = DeviceControlService.launchViaAllApps(match.label, match.packageName).put("direct_launch_failed", directFailure == null ? "foreground verification failed" : String.valueOf(directFailure.getMessage()));
             } else if (directFailure != null) {
                 throw directFailure;
@@ -115,29 +120,39 @@ final class AndroidAppOps {
         String needle = requested.toLowerCase(Locale.ROOT);
         List<App> apps = launcherApps(pm);
         for (App app : apps) if (app.packageName.equalsIgnoreCase(requested)) return app;
-        for (App app : apps) if (app.label.equalsIgnoreCase(requested)) return app;
-        for (App app : apps) if (app.label.toLowerCase(Locale.ROOT).startsWith(needle)) return app;
-        for (App app : apps) if (app.label.toLowerCase(Locale.ROOT).contains(needle) || app.packageName.toLowerCase(Locale.ROOT).contains(needle)) return app;
-        return null;
+        List<App> exact = new ArrayList<>(), partial = new ArrayList<>();
+        for (App app : apps) {
+            if (app.label.equalsIgnoreCase(requested)) exact.add(app);
+            if (app.label.toLowerCase(Locale.ROOT).contains(needle)
+                    || app.packageName.toLowerCase(Locale.ROOT).contains(needle)) partial.add(app);
+        }
+        List<App> candidates = exact.isEmpty() ? partial : exact;
+        if (candidates.size() > 1) throw new IllegalArgumentException("ambiguous app; use an exact package from app_ops list");
+        return candidates.isEmpty() ? null : candidates.get(0);
     }
 
     private static List<App> launcherApps(PackageManager pm) {
-        Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-        List<ResolveInfo> resolved = pm.queryIntentActivities(query, 0);
-        List<App> apps = new ArrayList<>();
-        for (ResolveInfo info : resolved) {
-            ActivityInfo activity = info.activityInfo;
-            if (activity == null || activity.packageName == null) continue;
-            CharSequence label = info.loadLabel(pm);
-            apps.add(new App(label == null ? activity.packageName : label.toString(), activity.packageName));
+        Map<String, App> found = new LinkedHashMap<>();
+        for (String category : new String[]{Intent.CATEGORY_LAUNCHER, Intent.CATEGORY_LEANBACK_LAUNCHER}) {
+            Intent query = new Intent(Intent.ACTION_MAIN).addCategory(category);
+            for (ResolveInfo info : pm.queryIntentActivities(query, 0)) {
+                ActivityInfo activity = info.activityInfo;
+                if (activity == null || activity.packageName == null || activity.name == null
+                        || !activity.enabled || !activity.exported) continue;
+                CharSequence label = info.loadLabel(pm);
+                found.putIfAbsent(activity.packageName, new App(label == null ? activity.packageName : label.toString(),
+                        activity.packageName, activity.name, category));
+            }
         }
+        List<App> apps = new ArrayList<>(found.values());
         apps.sort(Comparator.comparing(a -> a.label.toLowerCase(Locale.ROOT)));
         return apps;
     }
 
     private static final class App {
-        final String label;
-        final String packageName;
-        App(String label, String packageName) { this.label = label; this.packageName = packageName; }
+        final String label, packageName, activityName, category;
+        App(String label, String packageName, String activityName, String category) {
+            this.label = label; this.packageName = packageName; this.activityName = activityName; this.category = category;
+        }
     }
 }

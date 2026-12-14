@@ -20,6 +20,13 @@ final class QuestControlPolicy {
         return "list".equals(action) || "launch".equals(action) || "focus".equals(action);
     }
 
+    static boolean needsAccessibility(String action, boolean semanticTarget) {
+        return "home".equals(action) || "back".equals(action) || "recents".equals(action)
+                || "notifications".equals(action) || "invoke".equals(action)
+                || "type".equals(action) || "tap".equals(action) || "swipe".equals(action)
+                || "long_press".equals(action) || (semanticTarget && "click".equals(action));
+    }
+
     static boolean activePanel(boolean visible, boolean windowFocused,
                                boolean multiWindow, boolean topResumed) {
         // Horizon panels may be top-resumed without a conventional window focus.

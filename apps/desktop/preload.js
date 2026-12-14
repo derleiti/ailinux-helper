@@ -21,9 +21,11 @@ contextBridge.exposeInMainWorld('ailinuxHelper', Object.freeze({
   // One-shot deep-link handover. Returns {pair_code} once, then empty. The
   // credential deliberately travels over IPC instead of the page URL.
   consumePairCode: () => ipcRenderer.invoke('ailinux-helper:consume-pair-code'),
-  clipboardRead: () => ipcRenderer.invoke('ailinux-helper:clipboard-read'),
+  clipboardRead: async () => ({ text: String(await ipcRenderer.invoke('ailinux-helper:clipboard-read') ?? '') }),
   clipboardWrite: (text) => ipcRenderer.invoke('ailinux-helper:clipboard-write', String(text ?? '')),
   screenshot: () => ipcRenderer.invoke('ailinux-helper:screenshot'),
+  uiVisionSelect: () => ipcRenderer.invoke('ailinux-helper:ui-vision-select'),
+  uiEndDeviceSession: () => ipcRenderer.invoke('ailinux-helper:ui-end-device-session'),
   visionStart: (args) => ipcRenderer.invoke('ailinux-helper:vision-start', args || {}),
   visionStatus: () => ipcRenderer.invoke('ailinux-helper:vision-status'),
   visionObserve: (args) => ipcRenderer.invoke('ailinux-helper:vision-observe', args || {}),

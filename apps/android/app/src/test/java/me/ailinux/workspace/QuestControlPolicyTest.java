@@ -38,4 +38,13 @@ public class QuestControlPolicyTest {
         assertFalse(QuestControlPolicy.activePanel(true, false, true, false));
         assertFalse(QuestControlPolicy.activePanel(true, false, false, true));
     }
+    @Test public void systemNavigationIsNotPhysicalHidKeyboardHome() {
+        assertTrue(QuestControlPolicy.needsAccessibility("home", false));
+        assertTrue(QuestControlPolicy.needsAccessibility("invoke", true));
+        assertTrue(QuestControlPolicy.needsAccessibility("click", true));
+        assertTrue(QuestControlPolicy.needsAccessibility("type", false));
+        assertFalse(QuestControlPolicy.needsAccessibility("key", false));
+        assertFalse(QuestControlPolicy.needsAccessibility("click", false));
+        assertFalse(QuestControlPolicy.needsAccessibility("mouse_down", false));
+    }
 }

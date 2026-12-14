@@ -105,6 +105,17 @@ function rejectPortalPending(error) {
   portalPending.clear();
 }
 
+function stopPortalInput() {
+  const child = portalChild;
+  portalChild = null;
+  portalBuffer = '';
+  rejectPortalPending(new Error('XDG RemoteDesktop input session revoked'));
+  if (child) {
+    try { child.stdin.destroy(); } catch {}
+    try { child.kill('SIGTERM'); } catch {}
+  }
+}
+
 function ensurePortalChild() {
   if (portalChild && !portalChild.killed) return portalChild;
   const python = systemPython();
@@ -117,6 +128,7 @@ function ensurePortalChild() {
   portalBuffer = '';
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => {
+    if (portalChild !== child) return;
     portalBuffer += chunk;
     while (portalBuffer.includes('\n')) {
       const idx = portalBuffer.indexOf('\n');
@@ -133,14 +145,17 @@ function ensurePortalChild() {
       else pending.resolve(msg.result || msg);
     }
   });
+  child.stdin.on('error', (error) => { if (portalChild === child) { rejectPortalPending(error); stopPortalInput(); } });
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', () => {});
   child.on('exit', (code, signal) => {
-    if (portalChild === child) portalChild = null;
+    if (portalChild !== child) return;
+    portalChild = null;
     rejectPortalPending(new Error(`XDG RemoteDesktop bridge exited (${code ?? signal ?? 'unknown'})`));
   });
   child.on('error', (error) => {
-    if (portalChild === child) portalChild = null;
+    if (portalChild !== child) return;
+    portalChild = null;
     rejectPortalPending(error);
   });
   return child;
@@ -152,7 +167,8 @@ function portalComputerInput(args = {}) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       portalPending.delete(id);
-      reject(new Error('XDG RemoteDesktop input request timed out'));
+      reject(new Error('XDG RemoteDesktop input request timed out; session closed'));
+      if (portalChild === child) stopPortalInput();
     }, 130000);
     portalPending.set(id, { resolve, reject, timer });
     try { child.stdin.write(JSON.stringify({ id, args }) + '\n'); }
@@ -172,6 +188,21 @@ function inputAdapter() {
   return linuxInputAdapter();
 }
 
+async function accessibilityScene() {
+  const unavailable = reason => ({ available: false, adapter: process.platform === 'linux' ? 'atspi' : process.platform, reason, semantic_invoke_supported: false });
+  if (process.platform !== 'linux') return unavailable('native accessibility adapter unavailable');
+  const python = systemPython();
+  const shipped = process.resourcesPath ? path.join(process.resourcesPath, 'atspi_scene.py') : '';
+  const script = shipped && fs.existsSync(shipped) ? shipped : path.join(__dirname, 'atspi_scene.py');
+  if (!python || !fs.existsSync(script)) return unavailable('AT-SPI adapter not installed');
+  const result = await run(python, [script], { timeout: 1000 });
+  if (!result.ok) return unavailable('AT-SPI observation unavailable or timed out');
+  try {
+    const data = JSON.parse(result.stdout);
+    return data && typeof data.available === 'boolean' ? data : unavailable('invalid AT-SPI response');
+  } catch { return unavailable('invalid AT-SPI response'); }
+}
+
 function capabilities() {
   return {
     platform: process.platform,
@@ -182,6 +213,7 @@ function capabilities() {
     input: Boolean(inputAdapter()),
     window_adapter: windowAdapter() || 'unavailable',
     input_adapter: inputAdapter() || 'unavailable',
+    input_actions: !inputAdapter() ? [] : ['click', 'double_click', 'move', 'scroll', 'type', 'key', ...(inputAdapter() === 'xdg-remote-desktop-portal' ? ['swipe'] : [])],
     linux_session: process.platform === 'linux' ? linuxSessionType() : '',
   };
 }
@@ -483,4 +515,4 @@ async function computerInput(args = {}) {
   return run(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script, String(x), String(y), action, String(Math.trunc(Number(args.delta_y || 0)))]);
 }
 
-module.exports = { which, run, capabilities, processOps, serviceOps, appOps, windowOps, computerInput, windowAdapter, inputAdapter, linuxSessionType, linuxWaylandSession, portalInputAvailable, linuxLauncherEntries };
+module.exports = { which, run, capabilities, processOps, serviceOps, appOps, windowOps, computerInput, windowAdapter, inputAdapter, linuxSessionType, linuxWaylandSession, portalInputAvailable, linuxLauncherEntries, stopPortalInput, accessibilityScene };

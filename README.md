@@ -2,7 +2,7 @@
 
 [![Build](https://github.com/derleiti/ailinux-helper/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/derleiti/ailinux-helper/actions/workflows/build.yml)
 
-**Current release: 2.90.30** · Android · Linux · Windows · macOS · Browser/PWA fallback.
+**Current published release: 2.91.2** · Android · Linux · Windows · macOS · Browser/PWA fallback.
 
 **Development line: 2.90.37** adds the dedicated Android TV target (`me.ailinux.workspace.tv`) while keeping the phone/tablet Android app separate.
 
@@ -10,7 +10,7 @@ AILinux Helper is the endpoint companion for TriForce and Loom. It exposes only 
 
 ## Current release artifacts
 
-Release: https://github.com/derleiti/ailinux-helper/releases/tag/v2.90.30
+Release: https://github.com/derleiti/ailinux-helper/releases/latest
 
 - Android production-signed APK
 - Linux AppImage
