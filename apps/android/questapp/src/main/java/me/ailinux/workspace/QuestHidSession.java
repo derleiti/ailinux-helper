@@ -51,14 +51,19 @@ final class QuestHidSession {
         } catch (RuntimeException e) { return false; }
     }
 
-    private boolean eligible() {
-        if (!connection.ready() || !WorkspaceService.isActive() || !state.screenObserve()) return false;
-        PowerManager power = context.getSystemService(PowerManager.class);
-        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
-        return QuestHidLifetime.eligible(connection.ready(), WorkspaceService.isActive(),
-                state.screenObserve() && WorkspaceService.isVisionActive(), authorizedShell(),
-                power != null && power.isInteractive(),
-                keyguard != null && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked());
+    private String blocker() {
+        PowerManager power=context.getSystemService(PowerManager.class);
+        KeyguardManager keyguard=context.getSystemService(KeyguardManager.class);
+        return QuestHidReadiness.blocker(connection.ready(),WorkspaceService.isActive(),
+                state.screenObserve()&&WorkspaceService.isVisionActive(),authorizedShell(),
+                power!=null&&power.isInteractive(),
+                keyguard!=null&&!keyguard.isKeyguardLocked()&&!keyguard.isDeviceLocked());
+    }
+    private boolean eligible(){return blocker().isEmpty();}
+
+    private void changed(String reason) {
+        BugReporter.log("quest_hid_state",reason);
+        WorkspaceService.refreshQuestCapabilities();
     }
 
     synchronized void setTransportReady(boolean value) {
@@ -90,6 +95,7 @@ final class QuestHidSession {
         Session s = new Session(++generation, consentEpoch);
         current = s;
         detail = "Registering temporary virtual mouse and keyboard…";
+        BugReporter.log("quest_hid_state","local consent accepted; registering devices");
         return s;
     }
 
@@ -101,6 +107,7 @@ final class QuestHidSession {
         s.active = false;
         detail = reason;
         main.post(s::cleanup);
+        changed("revoked: "+reason);
     }
 
     private synchronized void revoke(Session expected, String reason) {
@@ -115,18 +122,32 @@ final class QuestHidSession {
                 .put("transport_ready", connection.ready())
                 .put("requires_live_vision", true)
                 .put("local_opt_in_required", true)
+                .put("readiness_blocker",blocker())
+                .put("local_status",active?"active":s==null?"inactive":"registering")
+                .put("status_detail",detail)
                 .put("session_lifetime", "while_connected")
                 .put("session_remaining_ms", active ? JSONObject.NULL : 0)
                 .put("session_elapsed_ms", active && s != null
                         ? Math.max(0, SystemClock.elapsedRealtime() - s.startedAt) : 0)
                 .put("pointer_mode", "relative")
                 .put("supported_actions", new JSONArray().put("move").put("click")
-                        .put("double_click").put("scroll").put("key"))
+                        .put("double_click").put("scroll").put("key").put("mouse_down").put("mouse_up"))
+                .put("drag_idle_timeout_ms",QuestHidPointer.IDLE_MS)
+                .put("drag_max_hold_ms",QuestHidPointer.MAX_HOLD_MS)
+                .put("held_mouse_buttons",active&&s!=null?s.heldButtons:0)
                 .put("max_relative_move", QuestHidCommand.MAX_MOVE)
                 .put("scroll_unit", "detents_positive_down");
     }
 
     void addControls(Activity activity, LinearLayout layout) {
+        TextView installedVersion = new TextView(activity);
+        try {
+            android.content.pm.PackageInfo info=context.getPackageManager().getPackageInfo(context.getPackageName(),0);
+            installedVersion.setText("Installed Quest Helper: "+info.versionName+" (versionCode "+info.getLongVersionCode()+")");
+        } catch (PackageManager.NameNotFoundException e) {
+            installedVersion.setText("Installed Quest Helper version unavailable");
+        }
+        layout.addView(installedVersion);
         TextView label = new TextView(activity);
         label.setText(detail);
         Button start = new Button(activity);
@@ -137,9 +158,13 @@ final class QuestHidSession {
             @Override public void run() {
                 if (!label.isAttachedToWindow()) return;
                 Session s = current;
-                label.setText(s == null ? detail + "\nRequires Shizuku authorization, Live Vision and a connected AI."
-                        : ready() ? "Virtual HID active while connected. Stop here or in the Helper notification."
-                        : detail);
+                String blocked=blocker();
+                String local=s!=null&&ready()?"Virtual HID active · "+Math.max(0,(SystemClock.elapsedRealtime()-s.startedAt)/1000L)
+                        +" s · valid while this AI connection remains authorized. STOP HID to end."
+                        +"\nMouse held: "+(s.heldButtons!=0?"yes (automatic release on timeout)":"no")
+                        : detail+"\n"+(!blocked.isEmpty()?blocked:s==null?"Tap Allow HID control while connected.":"Waiting for virtual mouse and keyboard registration.");
+                label.setText(local+"\n"+WorkspaceService.questCapabilitySummary()
+                        +"\nApp launch is a separate local checkbox. Accessibility observation is not provided by HID.");
                 start.setEnabled(s == null && eligible());
                 stop.setEnabled(s != null);
                 main.postDelayed(this, 1000);
@@ -166,6 +191,10 @@ final class QuestHidSession {
         layout.addView(label);
         layout.addView(start);
         layout.addView(stop);
+        Button refresh=new Button(activity);
+        refresh.setText("Refresh capabilities (same lease)");
+        refresh.setOnClickListener(v->WorkspaceService.refreshQuestCapabilities());
+        layout.addView(refresh);
     }
 
     private final class Session implements ServiceConnection {
@@ -175,11 +204,12 @@ final class QuestHidSession {
         final long startedAt = SystemClock.elapsedRealtime();
         final Shizuku.UserServiceArgs args = new Shizuku.UserServiceArgs(
                 new ComponentName(context.getPackageName(), QuestHidInputService.class.getName()))
-                .daemon(false).tag("quest-hid-" + nonce).version(2)
+                .daemon(false).tag("quest-hid-" + nonce).version(3)
                 .processNameSuffix("quest_hid_input");
         volatile IQuestHidInput remote;
         volatile IBinder binder;
         volatile boolean active;
+        volatile int heldButtons;
         boolean heartbeatPending;
         final Runnable timeout = () -> revoke(this, "HID registration timed out.");
         final Runnable tick = new Runnable() {
@@ -195,6 +225,12 @@ final class QuestHidSession {
                         try {
                             ok = valid(Session.this) && devicesPresent(nonce)
                                     && remote != null && remote.heartbeat();
+                            if(ok) {
+                                int previous=heldButtons;
+                                heldButtons=remote.heldButtons();
+                                if(previous!=0&&heldButtons==0)
+                                    BugReporter.log("quest_hid_drag","hold released; service state observed");
+                            }
                         } catch (Exception ignored) { }
                         final boolean healthy = ok;
                         main.post(() -> {
@@ -247,6 +283,7 @@ final class QuestHidSession {
                     main.removeCallbacks(timeout);
                     active = true;
                     detail = "Virtual HID active; updating shared capabilities.";
+                    changed("active; both virtual input devices verified");
                 });
             });
         }
@@ -258,7 +295,12 @@ final class QuestHidSession {
         void cleanup() {
             main.removeCallbacks(timeout);
             main.removeCallbacks(tick);
-            // Shizuku calls destroy; the service watchdog covers unbind failure.
+            // Explicit destroy submits neutral reports and removes the devices.
+            // Do not block the UI; the independent service heartbeat is fallback.
+            IQuestHidInput target=remote;
+            if(target!=null)worker.execute(()->{
+                try {target.destroy();} catch(Exception ignored){}
+            });
             try { Shizuku.unbindUserService(args, this, true); } catch (RuntimeException ignored) { }
             try { Shizuku.unbindUserService(args, this, false); } catch (RuntimeException ignored) { }
         }
@@ -320,6 +362,12 @@ final class QuestHidSession {
                 requireDispatch(s, sessionActive);
                 remote.move(dx,dy);
                 break;
+            case "mouse_down": case "mouse_up":
+                int heldButton=QuestHidCommand.button(args.optString("button","left"));
+                requireDispatch(s,sessionActive);
+                if("mouse_down".equals(action))remote.mouseDown(heldButton);
+                else remote.mouseUp(heldButton);
+                break;
             case "click": case "double_click":
                 int button = QuestHidCommand.button(args.optString("button","left"));
                 requireDispatch(s, sessionActive);
@@ -344,10 +392,13 @@ final class QuestHidSession {
                 remote.key(chord[0], chord[1]);
                 break;
             default:
-                throw new IllegalArgumentException("Unsupported Quest HID action: use move, click, double_click, scroll or key");
+                throw new IllegalArgumentException("Unsupported Quest HID action: use move, click, double_click, scroll, key, mouse_down or mouse_up");
         }
+        s.heldButtons=remote.heldButtons();
+        BugReporter.log("quest_hid_input","action="+action+" submitted=true held_buttons="+s.heldButtons+" foreground_verified=false");
         return new JSONObject().put("ok",true).put("input_submitted",true)
                 .put("backend","quest_shizuku_hid").put("action",action)
+                .put("held_mouse_buttons",s.heldButtons)
                 .put("foreground_verified",false).put("next_observation","vision_observe");
     }
 }

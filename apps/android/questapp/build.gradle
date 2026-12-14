@@ -50,7 +50,7 @@ android {
         }
     }
 
-    sourceSets.test.java.srcDirs = ['../app/src/test/java']
+    sourceSets.test.java.srcDirs = ['../app/src/test/java', 'src/test/java']
 
     buildFeatures { aidl true }
 

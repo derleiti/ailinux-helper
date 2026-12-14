@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Non-daemon Shizuku UserService. Only the owning app can send typed input. */
 public final class QuestHidInputService extends IQuestHidInput.Stub {
@@ -39,6 +40,8 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final long createdAt = SystemClock.elapsedRealtime();
     private long lastAction;
+    private final ReentrantLock reports=new ReentrantLock();
+    private final QuestHidPointer pointer=new QuestHidPointer();
     private OutputStream pipe;
 
     // Pre-v13 fallback cannot determine the owner: fail closed.
@@ -49,11 +52,19 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
     }
 
     private void startWatchdog() {
-        Executors.newSingleThreadScheduledExecutor().scheduleWithFixedDelay(() -> {
+        // The lifetime watchdog must not wait behind a potentially blocked report pipe.
+        java.util.concurrent.ScheduledExecutorService watchdogs=Executors.newScheduledThreadPool(2);
+        watchdogs.scheduleWithFixedDelay(() -> {
             java.lang.Process p = child;
             if (p == null) {
                 if (SystemClock.elapsedRealtime() - createdAt > 10_000) terminate();
             } else if (!live()) terminate();
+        }, 1, 1, TimeUnit.SECONDS);
+        watchdogs.scheduleWithFixedDelay(() -> {
+            if(live()&&reports.tryLock()){
+                try {releaseExpired();}
+                finally {reports.unlock();}
+            }
         }, 1, 1, TimeUnit.SECONDS);
     }
 
@@ -68,7 +79,9 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
             throw new IllegalStateException("Invalid or already started HID session");
         if (QuestHidProbe.probe("/dev/uhid") != QuestHidProbe.Access.OPENABLE)
             throw new IllegalStateException("UHID unavailable to the authorized Shizuku service");
+        reports.lock();
         try {
+            if(closed.get())throw new IllegalStateException("HID service closed");
             // Fixed platform executable and argv only. No shell eval or user command.
             java.lang.Process p = new ProcessBuilder("/system/bin/hid", "-")
                     .redirectErrorStream(true).start();
@@ -88,7 +101,7 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
         } catch (Exception e) {
             terminate();
             throw new IllegalStateException("Failed to start fixed UHID devices", e);
-        }
+        } finally {reports.unlock();}
     }
 
     private boolean live() {
@@ -118,8 +131,16 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
 
     private void send(JSONObject command) throws Exception {
         if (!live()) throw new IllegalStateException("HID heartbeat or service inactive");
+        writeCommand(command);
+    }
+
+    private void writeCommand(JSONObject command) throws Exception {
         pipe.write((command.toString() + "\n").getBytes(StandardCharsets.UTF_8));
         pipe.flush();
+    }
+    // Only fixed zero reports may bypass the expired heartbeat during cleanup.
+    private void neutralReport(int id,int size)throws Exception {
+        writeCommand(new JSONObject().put("id",id).put("command","report").put("report",bytes(new int[size])));
     }
 
     private void report(int id, int[] data) throws Exception {
@@ -143,52 +164,102 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
         }
     }
 
-    @Override public synchronized void move(int dx, int dy) {
-        QuestHidCommand.validateMove(dx, dy);
-        beginAction();
-        execute(() -> {
-            int x = dx, y = dy;
-            while (x != 0 || y != 0) {
-                int a = QuestHidCommand.chunk(x), b = QuestHidCommand.chunk(y);
-                report(MOUSE, QuestHidCommand.mouseReport(0, a, b, 0));
-                x -= a; y -= b;
-            }
-        });
+    private boolean releaseExpired(){
+        if(!pointer.expired(SystemClock.elapsedRealtime()))return false;
+        execute(()->pointer.release(data->report(MOUSE,data)));
+        android.util.Log.i("QuestHidInput","mouse hold released: watchdog timeout");
+        return true;
     }
 
-    @Override public synchronized void click(int button, int count) {
+    @Override public void move(int dx,int dy) {
+        QuestHidCommand.validateMove(dx,dy);
+        reports.lock();
+        try {
+            beginAction();
+            // Report emission and hold expiry are serialized with button changes.
+            if(releaseExpired())throw new IllegalStateException("Mouse hold expired; start a new drag");
+            execute(()->pointer.move(dx,dy,SystemClock.elapsedRealtime(),data->report(MOUSE,data)));
+        } finally {reports.unlock();}
+    }
+
+    @Override public void mouseDown(int button) {
+        QuestHidCommand.validateClick(button,1);
+        reports.lock();
+        try {
+            beginAction();
+            releaseExpired();
+            pointer.requireReleased();
+            execute(()->pointer.down(button,SystemClock.elapsedRealtime(),data->report(MOUSE,data)));
+        } finally {reports.unlock();}
+    }
+
+    @Override public void mouseUp(int button) {
+        QuestHidCommand.validateClick(button,1);
+        reports.lock();
+        try {
+            // A release never waits behind the normal input rate limit.
+            requireOwner();
+            if(!live())throw new IllegalStateException("HID session inactive");
+            if(pointer.held()!=0&&pointer.held()!=button)
+                throw new IllegalArgumentException("Release the held mouse button");
+            execute(()->pointer.up(button,data->report(MOUSE,data)));
+        } finally {reports.unlock();}
+    }
+
+    @Override public int heldButtons() {
+        requireOwner();
+        reports.lock();
+        try {return live()?pointer.held():0;} finally {reports.unlock();}
+    }
+
+    @Override public void click(int button, int count) {
         QuestHidCommand.validateClick(button, count);
-        beginAction();
-        execute(() -> {
-            for (int i = 0; i < count; i++) {
+        reports.lock();
+        try {
+            beginAction();
+            releaseExpired();
+            pointer.requireReleased();
+            execute(() -> {
+                for (int i = 0; i < count; i++) {
+                    try {
+                        report(MOUSE, QuestHidCommand.mouseReport(button, 0, 0, 0));
+                        SystemClock.sleep(35);
+                    } finally {
+                        report(MOUSE, QuestHidCommand.mouseReport(0, 0, 0, 0));
+                    }
+                    if (i + 1 < count) SystemClock.sleep(75);
+                }
+            });
+        } finally {reports.unlock();}
+    }
+
+    @Override public void scroll(int detents) {
+        QuestHidCommand.validateScroll(detents);
+        reports.lock();
+        try {
+            beginAction();
+            releaseExpired();
+            pointer.requireReleased();
+            execute(() -> report(MOUSE, QuestHidCommand.mouseReport(0, 0, 0, detents)));
+        } finally {reports.unlock();}
+    }
+
+    @Override public void key(int usage, int modifiers) {
+        QuestHidCommand.validateKey(usage, modifiers);
+        reports.lock();
+        try {
+            beginAction();
+            releaseExpired();
+            pointer.requireReleased();
+            execute(() -> {
                 try {
-                    report(MOUSE, QuestHidCommand.mouseReport(button, 0, 0, 0));
+                    report(KEYBOARD, QuestHidCommand.keyboardReport(usage, modifiers));
                     SystemClock.sleep(35);
                 } finally {
-                    report(MOUSE, QuestHidCommand.mouseReport(0, 0, 0, 0));
+                    report(KEYBOARD, QuestHidCommand.keyboardReport(0, 0));
                 }
-                if (i + 1 < count) SystemClock.sleep(75);
-            }
-        });
-    }
-
-    @Override public synchronized void scroll(int detents) {
-        QuestHidCommand.validateScroll(detents);
-        beginAction();
-        execute(() -> report(MOUSE, QuestHidCommand.mouseReport(0, 0, 0, detents)));
-    }
-
-    @Override public synchronized void key(int usage, int modifiers) {
-        QuestHidCommand.validateKey(usage, modifiers);
-        beginAction();
-        execute(() -> {
-            try {
-                report(KEYBOARD, QuestHidCommand.keyboardReport(usage, modifiers));
-                SystemClock.sleep(35);
-            } finally {
-                report(KEYBOARD, QuestHidCommand.keyboardReport(0, 0));
-            }
-        });
+            });
+        } finally {reports.unlock();}
     }
 
     private void terminate() {
@@ -196,7 +267,27 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
         heartbeatLease.stop();
         java.lang.Process p = child;
         if (p != null) {
-            // Closing stdin / terminating hid unregisters its devices and releases input.
+            // A blocked pipe cannot prevent revocation. Independently kill the
+            // child if neutral report delivery or pipe close stalls.
+            Thread fallback=new Thread(()->{
+                SystemClock.sleep(250);
+                if(p.isAlive())p.destroyForcibly();
+                System.exit(0);
+            },"quest-hid-revoke");
+            fallback.setDaemon(true);
+            fallback.start();
+            if(reports.tryLock()){
+                try {
+                    if(p.isAlive()){
+                        pointer.release(data->neutralReport(MOUSE,4));
+                        neutralReport(KEYBOARD,8);
+                        android.util.Log.i("QuestHidInput","neutral mouse/keyboard reports submitted on termination");
+                        SystemClock.sleep(35);
+                    }
+                }catch(Exception ignored){}
+                finally{reports.unlock();}
+            }
+            // Device removal is the fail-closed fallback even if neutral reports fail.
             p.destroy();
             try { p.getOutputStream().close(); } catch (Exception ignored) { }
             if (p.isAlive()) p.destroyForcibly();
