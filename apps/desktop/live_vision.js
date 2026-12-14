@@ -2,6 +2,7 @@
 
 const { BrowserWindow, session } = require('electron');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 
 const CAPTURE_PARTITION = 'persist:ailinux-live-vision';
 
@@ -29,6 +30,7 @@ class DesktopLiveVision {
     this.captureSessionConfigured = false;
     this.streamReady = false;
     this.lastError = '';
+    this.captureErrors = 0;
     this.config = { maxEdge: 960, quality: 48, idleFps: 2, activeFps: 10 };
   }
 
@@ -93,8 +95,8 @@ class DesktopLiveVision {
       frame_age_ms: this.frame ? Math.max(0, now - this.frame.timestamp_ms) : null,
       width: this.frame?.width || 0,
       height: this.frame?.height || 0,
-      native_width: primary?.size?.width || 0,
-      native_height: primary?.size?.height || 0,
+      native_width: this.frame?.native_width || primary?.size?.width || 0,
+      native_height: this.frame?.native_height || primary?.size?.height || 0,
       encoding: 'image/jpeg',
       quality: this.config.quality,
       max_edge: this.config.maxEdge,
@@ -105,6 +107,7 @@ class DesktopLiveVision {
       capture_backend: 'persistent-display-media',
       stream_ready: this.streamReady,
       last_error: this.lastError || '',
+      capture_errors: this.captureErrors,
       scene: { available: false, adapter: process.platform, reason: 'native accessibility adapter not attached yet' },
     };
   }
@@ -120,7 +123,9 @@ class DesktopLiveVision {
     }
     if (!this.frame) throw new Error('live vision has not produced a frame yet');
     const visual = args.visual !== false;
-    const out = { ...this.status(), ...this.frame, changed: after < 0 || this.frameId > after };
+    const status = this.status();
+    const staleAfter = Math.max(1000, Math.ceil(2000 / (status.burst ? this.config.activeFps : this.config.idleFps)));
+    const out = { ...this.frame, ...status, changed: after < 0 || this.frameId > after, stale: status.frame_age_ms > staleAfter };
     if (!visual) { delete out.data; delete out.mime; }
     return out;
   }
@@ -128,7 +133,7 @@ class DesktopLiveVision {
   async screenshot() {
     if (!this.frame || Date.now() - this.frame.timestamp_ms > 1000) await this._capture();
     if (!this.frame) throw new Error('no screen capture source available');
-    return { ...this.frame, fallback: true, source: `electron-persistent-display-media-${process.platform}` };
+    return { ...this.frame, frame_age_ms: Math.max(0, Date.now() - this.frame.timestamp_ms), fallback: true, source: `electron-persistent-display-media-${process.platform}` };
   }
 
   _schedule(delay = null) {
@@ -251,7 +256,8 @@ class DesktopLiveVision {
       const data = String(raw?.data || '').replace(/^data:image\/jpeg;base64,/, '');
       if (!data) throw new Error('screen capture produced no JPEG data');
       const jpeg = Buffer.from(data, 'base64');
-      const hash = `${jpeg.length}:${jpeg.subarray(0, Math.min(jpeg.length, 64)).toString('base64')}`;
+      // JPEG headers alone do not identify changed screen content.
+      const hash = createHash('sha256').update(jpeg).digest('hex');
       this.frameId += 1;
       if (hash !== this.lastHash) this.sceneId += 1;
       this.lastHash = hash;
@@ -267,7 +273,6 @@ class DesktopLiveVision {
         frame_id: this.frameId,
         scene_id: this.sceneId,
         timestamp_ms: Date.now(),
-        frame_age_ms: 0,
         source: `electron-persistent-display-media-${process.platform}`,
         capture_backend: 'persistent-display-media',
         scene: { available: false, adapter: process.platform, reason: 'native accessibility adapter not attached yet' },
@@ -275,6 +280,8 @@ class DesktopLiveVision {
       return this.frame;
     } catch (error) {
       this.streamReady = false;
+      this.captureErrors += 1;
+      this.lastError = String(error?.message || error);
       throw error;
     } finally {
       this.captureBusy = false;
