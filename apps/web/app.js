@@ -258,7 +258,7 @@ function endNativeDeviceSession(){
 
 async function openWorkspaceSocket(){
   if(manualDisconnect||ws)return;
-  if(connectPromise)return connectPromise;
+  if(connectPromise){await connectPromise;if(!manualDisconnect&&!ws&&!connectPromise)return openWorkspaceSocket();return;}
   const epoch=transportEpoch;
   const current=()=>epoch===transportEpoch&&!manualDisconnect;
   const pending=(async()=>{
@@ -318,17 +318,20 @@ async function disconnect(clearHandle=true){
   if(reconnectTimer){clearTimeout(reconnectTimer);reconnectTimer=null}
   $('connectBtn').disabled=true;
   $('disconnectBtn').disabled=true;
-  if(previous){try{if(previous.readyState===WebSocket.OPEN)previous.send(JSON.stringify({jsonrpc:'2.0',method:'workspace/revoke',params:{}}));previous.close()}catch{}}
+  let revokeSubmitted=false;
+  if(previous){try{if(previous.readyState===WebSocket.OPEN){previous.send(JSON.stringify({jsonrpc:'2.0',method:'workspace/revoke',params:{}}));revokeSubmitted=true}previous.close()}catch{}}
   pairCode='';resumeToken='';socketTicket='';sessionStorage.removeItem('tf_pair_code');
   const pending=(async()=>{
     // Drain in-flight acknowledgements before removing persisted credentials.
-    await endNativeDeviceSession();
+    let cleanupError=false;
+    try{await endNativeDeviceSession()}catch{cleanupError=true}
     await serverMessageQueue.catch(()=>{});
     await releaseWakeLock();
     await deleteWorkspaceState('resumeToken');await deleteWorkspaceState('joinCode');
     if(clearHandle){sessionStorage.removeItem('tf_workspace_mode');await deleteWorkspaceState('workspaceMode');await deleteWorkspaceState('workspaceBackend');await clearDirectoryHandle();rootHandle=null;rootEntry=null;workspaceBackend='none';$('folderName').textContent='No folder shared'}
-    $('handoffBtn').disabled=true;$('pairPanel').classList.add('hidden');$('pairQr').classList.add('hidden');$('pairQr').removeAttribute('src');$('connectBtn').disabled=false;
-    if(clearHandle)status('Workspace disconnected.','warn');
+    $('handoffBtn').disabled=true;$('pairPanel').classList.add('hidden');$('pairQr').classList.add('hidden');$('pairQr').removeAttribute('src');$('connectBtn').disabled=cleanupError;
+    if(cleanupError)status('Local device-session cleanup failed. Stop or close the Helper locally; saved credentials cleared.','warn');
+    else if(clearHandle)status(revokeSubmitted?'Local workspace disconnected; server revoke submitted.':'Local workspace disconnected; no online transport to confirm server revoke.','warn');
   })();
   disconnectPromise=pending;
   try{return await pending}finally{if(disconnectPromise===pending)disconnectPromise=null}
