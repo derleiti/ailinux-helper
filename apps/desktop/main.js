@@ -178,7 +178,11 @@ function updateDeviceShare(patch = {}) {
     computerControlConfirmed = false;
     portableRuntime.stopPortalInput();
   }
-  if (Object.prototype.hasOwnProperty.call(patch, 'screenObserve') && patch.screenObserve !== true) liveVision?.revoke();
+  if (Object.prototype.hasOwnProperty.call(patch, 'screenObserve') && patch.screenObserve !== true) {
+    computerControlConfirmed = false;
+    portableRuntime.stopPortalInput();
+    liveVision?.revoke();
+  }
   saveDeviceShare();
   helperLog('share_profile_changed', { profile: publicShareProfile(), adapters: portableRuntime.capabilities() });
   rebuildTrayMenu();
@@ -265,12 +269,12 @@ function registerHelperIpc() {
       vision_observe: deviceShare.screenObserve,
       vision_stop: deviceShare.screenObserve,
       device_info: deviceShare.resourceAdvertise || deviceShare.systemObserve,
-      process_ops: (deviceShare.systemObserve || deviceShare.systemControl) && portableRuntime.capabilities().process,
-      service_ops: (deviceShare.systemObserve || deviceShare.systemControl) && portableRuntime.capabilities().services,
-      app_ops: deviceShare.systemControl && portableRuntime.capabilities().apps,
+      process_ops: (deviceShare.systemObserve || deviceShare.systemControl) && adapters.process,
+      service_ops: (deviceShare.systemObserve || deviceShare.systemControl) && adapters.services,
+      app_ops: deviceShare.systemControl && adapters.apps,
       device_control: deviceShare.systemControl,
-      window_ops: deviceShare.computerControl && portableRuntime.capabilities().windows,
-      computer_input: deviceShare.computerControl && portableRuntime.capabilities().input,
+      window_ops: deviceShare.computerControl && adapters.windows,
+      computer_input: deviceShare.computerControl && adapters.input,
       computer_click: false,
       computer_type: false,
       compute_execute: publicShareProfile().compute.advertise,
@@ -518,6 +522,9 @@ function registerHelperIpc() {
   });
   ipcMain.handle('ailinux-helper:vision-stop', (event) => {
     assertTrustedIpc(event); if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
+    deviceSessionGeneration++;
+    computerControlConfirmed = false;
+    portableRuntime.stopPortalInput();
     return liveVision.stop();
   });
   ipcMain.handle('ailinux-helper:screenshot', async (event) => {
