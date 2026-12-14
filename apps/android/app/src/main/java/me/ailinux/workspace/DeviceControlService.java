@@ -824,6 +824,13 @@ public final class DeviceControlService extends AccessibilityService {
         if (isForegroundPackage(expectedPackage)) {
             return new JSONObject().put("ok", true).put("foreground", true).put("method", "already_foreground");
         }
+        android.content.pm.ResolveInfo home = service.getPackageManager().resolveActivity(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+        if (home == null || home.activityInfo == null || home.activityInfo.packageName == null
+                || "android".equals(home.activityInfo.packageName))
+            throw new IllegalStateException("no unambiguous default HOME launcher available");
+        String launcherPackage = home.activityInfo.packageName;
         if (!service.performGlobalAction(GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS))
             throw new IllegalStateException("Android launcher rejected the all-apps accessibility action");
         Thread.sleep(450);
@@ -831,21 +838,33 @@ public final class DeviceControlService extends AccessibilityService {
         AccessibilityNodeInfo root = service.getRootInActiveWindow();
         if (root == null) throw new IllegalStateException("launcher app drawer has no accessibility window");
         try {
+            requireLauncherPackage(root, launcherPackage);
             AccessibilityNodeInfo target = findClickableText(root, label);
             if (target == null) {
                 AccessibilityNodeInfo search = findEditable(root);
                 if (search == null) throw new IllegalStateException("launcher app drawer exposes no searchable accessibility field");
-                Bundle text = new Bundle();
-                text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, label);
-                if (!search.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text))
-                    throw new IllegalStateException("launcher search field rejected app name");
+                try {
+                    requireLauncherPackage(search, launcherPackage);
+                    if (!isForegroundPackage(launcherPackage))
+                        throw new IllegalStateException("launcher foreground changed before search");
+                    Bundle text = new Bundle();
+                    text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, label);
+                    if (!search.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text))
+                        throw new IllegalStateException("launcher search field rejected app name");
+                } finally { if (search != root) search.recycle(); }
                 Thread.sleep(450);
                 AccessibilityNodeInfo filtered = service.getRootInActiveWindow();
                 if (filtered == null) throw new IllegalStateException("launcher search results are unavailable");
-                try { target = findClickableText(filtered, label); } finally { filtered.recycle(); }
+                try {
+                    requireLauncherPackage(filtered, launcherPackage);
+                    target = findClickableText(filtered, label);
+                } finally { filtered.recycle(); }
             }
             if (target == null) throw new IllegalStateException("launcher has no unique exact app label: " + label);
             try {
+                requireLauncherPackage(target, launcherPackage);
+                if (!isForegroundPackage(launcherPackage))
+                    throw new IllegalStateException("launcher foreground changed before selection");
                 if (!clickNodeOrParent(target)) throw new IllegalStateException("launcher could not click app: " + label);
             } finally { target.recycle(); }
         } finally {
@@ -864,12 +883,19 @@ public final class DeviceControlService extends AccessibilityService {
         throw new IllegalStateException("launcher opened app but foreground verification failed: " + expectedPackage);
     }
 
+    private static void requireLauncherPackage(AccessibilityNodeInfo node, String expected) {
+        if (node == null || node.getPackageName() == null || !expected.contentEquals(node.getPackageName()))
+            throw new IllegalStateException("all-apps fallback did not reach the resolved HOME launcher; local navigation required");
+    }
+
     private static AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node) {
         if (node == null) return null;
-        if (node.isEditable()) return node;
+        if (node.isEditable() && node.isEnabled() && node.isVisibleToUser() && !node.isPassword()) return node;
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
             AccessibilityNodeInfo found = findEditable(child);
+            if (found != child) child.recycle();
             if (found != null) return found;
         }
         return null;
