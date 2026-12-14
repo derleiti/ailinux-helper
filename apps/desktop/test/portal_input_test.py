@@ -93,5 +93,47 @@ class PortalInputTest(unittest.TestCase):
             self.assertEqual(bridge.main(), 0)
         self.assertEqual(executed, ["drag"])
 
+    def test_exact_stream_geometry_and_scaled_coordinates(self):
+        mapping = {"native_size": [2560, 1440], "logical_size": [1280, 720], "position": [-1280, 0]}
+        monitor = {"source_type": 1, "position": [-1280, 0], "size": [1280, 720]}
+        streams = [(11, monitor), (12, {"source_type": 1, "position": [0, 0], "size": [1280, 720]})]
+        self.assertEqual(bridge.mapping_point(mapping, streams, 1280, 720), (11, 640.0, 360.0))
+        for bad in ([], [(12, streams[1][1])], [(11, monitor), (13, monitor)]):
+            with self.assertRaises(ValueError):
+                bridge.mapping_point(mapping, bad, 20, 20)
+        with self.assertRaises(ValueError):
+            bridge.mapping_point(mapping, [(11, monitor)], 2560, 1440)
+        with self.assertRaises(ValueError):
+            bridge.mapping_point(mapping, [(11, {**monitor, "source_type": 2})], 20, 20)
+
+    def test_absolute_pointer_rejects_missing_mapping_before_dispatch(self):
+        with patch.object(bridge, "requested_mapping", None):
+            with self.assertRaises(ValueError):
+                bridge.pointer_to(10, 10)
+            self.session.assert_not_called()
+
+
+class PortalAuthorizationTest(unittest.TestCase):
+    def test_incomplete_permission_is_closed_and_cannot_be_reused(self):
+        dbus = SimpleNamespace(Dictionary=lambda value, **_: value, String=str, UInt32=int, ObjectPath=str)
+        portal = SimpleNamespace(CreateSession=object(), SelectDevices=object(), Start=object())
+        with patch.object(bridge, "dbus", dbus), patch.object(bridge, "portal", portal), patch.object(bridge, "requested_mapping", None), patch.object(bridge, "session_handle", None), patch.object(bridge, "session_streams", []), patch.object(bridge, "authorization_failed", False), patch.object(bridge, "close_session") as close, patch.object(bridge, "request_call", side_effect=[{"session_handle": "/session/test"}, {}, {"devices": 1}]) as call:
+            with self.assertRaises(PermissionError):
+                bridge.ensure_session()
+            self.assertIsNone(bridge.session_handle)
+            close.assert_called_once_with("/session/test")
+            with self.assertRaises(PermissionError):
+                bridge.ensure_session()
+            self.assertEqual(call.call_count, 3)
+
+    def test_select_devices_failure_does_not_publish_partial_handle(self):
+        dbus = SimpleNamespace(Dictionary=lambda value, **_: value, String=str, UInt32=int, ObjectPath=str)
+        portal = SimpleNamespace(CreateSession=object(), SelectDevices=object())
+        with patch.object(bridge, "dbus", dbus), patch.object(bridge, "portal", portal), patch.object(bridge, "requested_mapping", None), patch.object(bridge, "session_handle", None), patch.object(bridge, "session_streams", []), patch.object(bridge, "authorization_failed", False), patch.object(bridge, "close_session") as close, patch.object(bridge, "request_call", side_effect=[{"session_handle": "/session/test"}, PermissionError("denied")]):
+            with self.assertRaises(PermissionError):
+                bridge.ensure_session()
+            self.assertIsNone(bridge.session_handle)
+            close.assert_called_once_with("/session/test")
+
 
 if __name__ == '__main__': unittest.main()
