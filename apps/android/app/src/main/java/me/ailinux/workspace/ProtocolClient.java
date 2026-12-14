@@ -41,6 +41,29 @@ final class ProtocolClient extends WebSocketListener {
     private int preHandshakeTicketFailures;
     private boolean advertisedDisplayReady;
     private final ShareHealthPolicy shareHealth=new ShareHealthPolicy();
+    private final QuestShareStatus questShare=new QuestShareStatus();
+    private boolean advertisedQuestAppGrant;
+    private boolean isQuest(){return HelperEdition.isQuest(context.getPackageName());}
+    private boolean localInputReady(){
+        return hidReady()||(state.computerControl()&&DeviceControlService.isReady());
+    }
+    synchronized String questCapabilitySummary(){
+        return questShare.summary(localInputReady())+"\nLocal capabilities: "+capabilities();
+    }
+    synchronized void refreshQuestCapabilities(){
+        if(!isQuest()||stopped.get()||!resumedSocket||!protocolConnected||!pairedLeaseAcknowledged)return;
+        // Never rotate or resume the transport for a local capability change.
+        shareRevision++;
+        shareDirty=true;
+        try{applyShareUpdate();}
+        catch(Exception e){closeTransport(false);scheduleReconnect("Quest capability update failed");}
+    }
+    private static java.util.Set<String> capabilitySet(JSONArray caps){
+        if(caps==null)return null;
+        java.util.Set<String> result=new java.util.TreeSet<>();
+        for(int i=0;i<caps.length();i++)result.add(caps.optString(i));
+        return result;
+    }
     private long shareSentAtMs;
     private boolean shareDirty = true;
     private final ScreenCapture screenCapture;
@@ -94,6 +117,7 @@ final class ProtocolClient extends WebSocketListener {
         shareRevision++;
         shareAcknowledged=false;
         pairedLeaseAcknowledged=false;
+        if(isQuest())questShare.reset();
         shareSentAtMs=0;
         shareDirty=true;
         cancelReconnect();cancelHandshakeWatchdog();cancelHealthWatchdog();
@@ -190,7 +214,7 @@ final class ProtocolClient extends WebSocketListener {
     private boolean hidReady(){return state.screenObserve()&&screenCapture!=null&&screenCapture.isVisionActive()&&QuestShizukuSupport.hidReady();}
     private boolean displayReady(){return state.screenObserve()&&screenCapture!=null&&screenCapture.isReady();}
     private JSONArray capabilities(){return capabilities(state.computerControl()&&DeviceControlService.isReady(),hidReady(),displayReady());}
-    private JSONArray capabilities(boolean inputReady,boolean hidReady,boolean displayReady){JSONArray out=new JSONArray();if(workspace!=null){for(int i=0;i<readCaps.length();i++)out.put(readCaps.optString(i));if("write".equals(selectedWorkspaceMode))out.put("file_edit").put("directory_create").put("workspace_clear").put("code_edit");}if(inputReady)out.put("computer_observe");if(inputReady||hidReady)out.put("computer_input");if(QuestControlPolicy.appOpsReady(inputReady,QuestAppRuntime.isGranted(context)))out.put("app_ops");if(displayReady)out.put("computer_screenshot").put("vision_start").put("vision_status").put("vision_observe").put("vision_stop");if(state.clipboardRead())out.put("clipboard_read");if(state.clipboardWrite())out.put("clipboard_write");if(state.resourceAdvertise())out.put("device_info");if(state.remoteCompute())out.put("compute_execute");return out;}
+    private JSONArray capabilities(boolean inputReady,boolean hidReady,boolean displayReady){JSONArray out=new JSONArray();if(workspace!=null){for(int i=0;i<readCaps.length();i++)out.put(readCaps.optString(i));if("write".equals(selectedWorkspaceMode))out.put("file_edit").put("directory_create").put("workspace_clear").put("code_edit");}if(inputReady)out.put("computer_observe");if(inputReady||hidReady)out.put("computer_input");if(hidReady&&isQuest())out.put("quest_hid_drag");if(QuestControlPolicy.appOpsReady(inputReady,QuestAppRuntime.isGranted(context)))out.put("app_ops");if(displayReady)out.put("computer_screenshot").put("vision_start").put("vision_status").put("vision_observe").put("vision_stop");if(state.clipboardRead())out.put("clipboard_read");if(state.clipboardWrite())out.put("clipboard_write");if(state.resourceAdvertise())out.put("device_info");if(state.remoteCompute())out.put("compute_execute");return out;}
     private String workspaceMode(){return workspace==null?"off":selectedWorkspaceMode;}
     private synchronized SafWorkspace requireWorkspace(java.util.function.BooleanSupplier sessionActive){
         if(!sessionActive.getAsBoolean()||workspace==null||!Objects.equals(state.tree(),workspaceTree)||!state.mode().equals(selectedWorkspaceMode))
@@ -198,7 +222,7 @@ final class ProtocolClient extends WebSocketListener {
         return workspace;
     }
     private JSONObject deviceResources()throws Exception{JSONObject out=new JSONObject().put("platform","android").put("os_version",Build.VERSION.RELEASE).put("model",Build.MODEL).put("arch",Build.SUPPORTED_ABIS.length>0?Build.SUPPORTED_ABIS[0]:System.getProperty("os.arch","")).put("cpu_cores",Runtime.getRuntime().availableProcessors());if(HelperEdition.isQuest(context.getPackageName()))out.put("helper_edition","quest-preview").put("quest_runtime",QuestAppRuntime.runtimeInfo(context,(state.computerControl()&&DeviceControlService.isReady())||hidReady(),state.remoteCompute()));ActivityManager manager=(ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);if(manager!=null){ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();manager.getMemoryInfo(info);out.put("ram_bytes",info.totalMem);}return out;}
-    private JSONObject deviceInfo()throws Exception{if(!state.resourceAdvertise())throw new IllegalStateException("device info is not shared");JSONObject out=deviceResources();Intent battery=context.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));if(battery!=null){int level=battery.getIntExtra(BatteryManager.EXTRA_LEVEL,-1),scale=battery.getIntExtra(BatteryManager.EXTRA_SCALE,-1),status=battery.getIntExtra(BatteryManager.EXTRA_STATUS,-1),plugged=battery.getIntExtra(BatteryManager.EXTRA_PLUGGED,0),temperature=battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE),voltage=battery.getIntExtra(BatteryManager.EXTRA_VOLTAGE,-1);JSONObject b=new JSONObject().put("charging",status==BatteryManager.BATTERY_STATUS_CHARGING||status==BatteryManager.BATTERY_STATUS_FULL).put("plugged_usb",(plugged&BatteryManager.BATTERY_PLUGGED_USB)!=0).put("plugged_ac",(plugged&BatteryManager.BATTERY_PLUGGED_AC)!=0).put("plugged_wireless",Build.VERSION.SDK_INT>=17&&(plugged&BatteryManager.BATTERY_PLUGGED_WIRELESS)!=0);if(level>=0&&scale>0)b.put("level_percent",Math.round(level*1000f/scale)/10.0);if(temperature!=Integer.MIN_VALUE)b.put("temperature_c",temperature/10.0);if(voltage>=0)b.put("voltage_mv",voltage);out.put("battery",b);}UsbManager usb=(UsbManager)context.getSystemService(Context.USB_SERVICE);if(usb!=null)out.put("usb_host_devices",usb.getDeviceList().size());return out;}
+    private JSONObject deviceInfo()throws Exception{if(!state.resourceAdvertise())throw new IllegalStateException("device info is not shared");JSONObject out=deviceResources();Intent battery=context.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));if(battery!=null){int level=battery.getIntExtra(BatteryManager.EXTRA_LEVEL,-1),scale=battery.getIntExtra(BatteryManager.EXTRA_SCALE,-1),status=battery.getIntExtra(BatteryManager.EXTRA_STATUS,-1),plugged=battery.getIntExtra(BatteryManager.EXTRA_PLUGGED,0),temperature=battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE),voltage=battery.getIntExtra(BatteryManager.EXTRA_VOLTAGE,-1);JSONObject b=new JSONObject().put("charging",status==BatteryManager.BATTERY_STATUS_CHARGING||status==BatteryManager.BATTERY_STATUS_FULL).put("plugged_usb",(plugged&BatteryManager.BATTERY_PLUGGED_USB)!=0).put("plugged_ac",(plugged&BatteryManager.BATTERY_PLUGGED_AC)!=0).put("plugged_wireless",Build.VERSION.SDK_INT>=17&&(plugged&BatteryManager.BATTERY_PLUGGED_WIRELESS)!=0);if(level>=0&&scale>0)b.put("level_percent",Math.round(level*1000f/scale)/10.0);if(temperature!=Integer.MIN_VALUE)b.put("temperature_c",temperature/10.0);if(voltage>=0)b.put("voltage_mv",voltage);out.put("battery",b);}UsbManager usb=(UsbManager)context.getSystemService(Context.USB_SERVICE);if(usb!=null)out.put("usb_host_devices",usb.getDeviceList().size());if(isQuest())out.put("quest_share_status",questCapabilitySummary());return out;}
     private JSONObject nativeShareProfile(boolean accessibilityControl,boolean hidReady,boolean display)throws Exception{JSONObject resources=new JSONObject().put("advertise",state.resourceAdvertise());if(state.resourceAdvertise())resources.put("inventory",deviceResources());boolean controlRequested=state.computerControl();boolean accessibilityReady=DeviceControlService.isReady();boolean control=accessibilityControl||hidReady;boolean questAppGrant=QuestAppRuntime.isGranted(context);return new JSONObject().put("visibility",state.visibility()).put("clipboard",new JSONObject().put("read",state.clipboardRead()).put("write",state.clipboardWrite())).put("display",new JSONObject().put("observe",display).put("control",control)).put("device",new JSONObject().put("observe",false).put("requested",controlRequested||questAppGrant||hidReady).put("accessibility_ready",accessibilityReady).put("hid_input_ready",hidReady).put("app_control_only",questAppGrant&&!control).put("control",control||questAppGrant)).put("resources",resources).put("compute",new JSONObject().put("remote_requested",state.remoteCompute()).put("runtime","triforce_docker").put("available",state.remoteCompute()).put("ephemeral",true).put("internet","public_only").put("workspace_path","~/workspace"));}
     private synchronized void connect(){
         if(stopped.get()||!connecting.compareAndSet(false,true))return;
@@ -423,6 +447,12 @@ final class ProtocolClient extends WebSocketListener {
                     listener.onPairCode(waiting?state.visiblePairCode():"");
                     shareAcknowledged=true;
                     pairedLeaseAcknowledged=!waiting;
+                    if(isQuest()){
+                        questShare.acknowledged(resumedSocket&&!waiting,p.optJSONArray("capabilities")==null
+                                ?null:capabilitySet(p.optJSONArray("capabilities")));
+                        BugReporter.log("quest_share_ack","attached="+(resumedSocket&&!waiting)
+                                +" input="+questShare.inputState(localInputReady()));
+                    }
                     shareSentAtMs=0;
                     QuestShizukuSupport.setHidTransportReady(resumedSocket&&protocolConnected&&!waiting
                             &&state.screenObserve()&&screenCapture!=null&&screenCapture.isVisionActive());
@@ -441,7 +471,16 @@ final class ProtocolClient extends WebSocketListener {
                         sendShare(socket);
                     }
                     return;
+                case "workspace/revoked":
+                    if(!isQuest())return;
+                    // A server-side revoke is not a request to recreate consent.
+                    stop(false);
+                    state.setExecutorWanted(false);
+                    state.clearCredentials();
+                    listener.onState("Quest share revoked · local approval required");
+                    return;
                 case "workspace/detached":
+                    if(isQuest())questShare.reset();
                     pairedLeaseAcknowledged=false;
                     QuestShizukuSupport.setHidTransportReady(false);
                     listener.onState("AI detached · lease retained");return;
@@ -483,7 +522,18 @@ final class ProtocolClient extends WebSocketListener {
         boolean display=displayReady();
         JSONArray caps=capabilities(access,hid,display);
         String mode=workspaceMode();
-        requireQueued(socket,new JSONObject().put("jsonrpc","2.0").put("method","workspace/share").put("params",new JSONObject().put("task","").put("visibility",state.visibility()).put("access_mode",mode).put("mode",mode).put("capabilities",caps).put("resources",new JSONObject().put("workspace",new JSONObject().put("enabled",workspace!=null).put("mode",mode)).put("native",nativeShareProfile(access,hid,display)))));
+        JSONObject nativeProfile=nativeShareProfile(access,hid,display);
+        JSONObject resources=new JSONObject().put("workspace",new JSONObject().put("enabled",workspace!=null).put("mode",mode));
+        JSONObject params=new JSONObject().put("task","").put("visibility",state.visibility())
+                .put("access_mode",mode).put("mode",mode).put("capabilities",caps).put("resources",resources);
+        // Preserve the original wire contract for every edition.
+        resources.put("native",nativeProfile);
+        requireQueued(socket,new JSONObject().put("jsonrpc","2.0").put("method","workspace/share").put("params",params));
+        if(isQuest()){
+            questShare.sent(capabilitySet(caps),android.os.SystemClock.elapsedRealtime());
+            advertisedQuestAppGrant=QuestAppRuntime.isGranted(context);
+            BugReporter.log("quest_share_sent","hid_ready="+hid+" capabilities="+caps);
+        }
         advertisedDeviceControlReady=access;
         advertisedHidReady=hid;
         advertisedDisplayReady=display;
@@ -492,7 +542,7 @@ final class ProtocolClient extends WebSocketListener {
     }
     private void handleToolCall(WebSocket socket,JSONObject msg,long acceptedQuestGrant,long acceptedHidGrant,long acceptedRevision){String id=String.valueOf(msg.opt("id"));String tool="";try{JSONObject outer=msg.getJSONObject("params").getJSONObject("arguments");tool=outer.optString("tool","");stage(socket,id,tool,"started");JSONObject args=outer.optJSONObject("arguments");if(args==null)args=new JSONObject();JSONObject data=execute(tool,args,acceptedQuestGrant,acceptedHidGrant,()->socket==ws&&!stopped.get()&&protocolConnected&&acceptedRevision==shareRevision);stage(socket,id,tool,"finished");socket.send(resultMessage(msg.opt("id"),data,false).toString());}catch(Exception e){try{stage(socket,id,tool,"failed");socket.send(resultMessage(msg.opt("id"),new JSONObject().put("ok",false).put("error",String.valueOf(e.getMessage())),true).toString());}catch(Exception ignored){}}}
     private JSONObject withGrantedScene(JSONObject frame)throws Exception{if(state.computerControl()&&DeviceControlService.isReady())frame.put("scene",DeviceControlService.scene());return frame;}
-    private JSONObject execute(String tool,JSONObject args,long acceptedQuestGrant,long acceptedHidGrant,java.util.function.BooleanSupplier sessionActive)throws Exception{if(!sessionActive.getAsBoolean())throw new IllegalStateException("Share settings or connection changed; retry with current capabilities");switch(tool){case"computer_observe":if(!state.computerControl()||!DeviceControlService.isReady())throw new IllegalStateException("accessibility observation is not shared");return new JSONObject().put("ok",true).put("visual",false).put("scene",DeviceControlService.scene());case"computer_screenshot":if(!state.screenObserve()||screenCapture==null||!screenCapture.isReady())throw new IllegalStateException("display observation is not shared");return withGrantedScene(screenCapture.screenshot());case"vision_start":if(!state.screenObserve()||screenCapture==null||!screenCapture.isReady())throw new IllegalStateException("display observation is not shared");JSONObject startedVision=screenCapture.visionStart(args);refreshShare();return withGrantedScene(startedVision);case"vision_status":if(!state.screenObserve()||screenCapture==null||!screenCapture.isReady())throw new IllegalStateException("display observation is not shared");return withGrantedScene(screenCapture.visionStatus());case"vision_observe":if(!state.screenObserve()||screenCapture==null||!screenCapture.isReady())throw new IllegalStateException("display observation is not shared");return withGrantedScene(screenCapture.observe(args));case"vision_stop":if(!state.screenObserve()||screenCapture==null||!screenCapture.isReady())throw new IllegalStateException("display observation is not shared");QuestShizukuSupport.setHidTransportReady(false);JSONObject stoppedVision=screenCapture.visionStop();refreshShare();return stoppedVision;case"device_info":return deviceInfo();case"clipboard_read":return clipboardRead();case"clipboard_write":return clipboardWrite(args.optString("text",""));case"computer_input":if(acceptedHidGrant>=0){if(!hidReady())throw new IllegalStateException("Live Vision or HID session unavailable");JSONObject hid=QuestShizukuSupport.executeHid(args,acceptedHidGrant,()->sessionActive.getAsBoolean()&&hidReady());if(screenCapture!=null&&screenCapture.isReady())screenCapture.noteInteraction();return hid;}if(!state.computerControl()||!DeviceControlService.isReady())throw new IllegalStateException("computer control is not shared");long beforeEvent=DeviceControlService.currentEventId();JSONObject input=DeviceControlService.execute(args);if(screenCapture!=null&&screenCapture.isReady())screenCapture.noteInteraction();if(args.optBoolean("observe_after",false))input.put("scene",DeviceControlService.sceneAfterInteraction(beforeEvent,args.optLong("observe_wait_ms",180)));return input;case"app_ops":boolean fullControl=state.computerControl()&&DeviceControlService.isReady();boolean quest=HelperEdition.isQuest(context.getPackageName());if(quest&&!sessionActive.getAsBoolean())throw new IllegalStateException("Quest session changed");boolean questGrant=acceptedQuestGrant>=0;if(!QuestControlPolicy.appOpsReady(fullControl,questGrant))throw new IllegalStateException("device app control is not shared");JSONObject app=questGrant?QuestAppRuntime.execute(context,args,acceptedQuestGrant,sessionActive):AndroidAppOps.execute(context,args);if(screenCapture!=null&&screenCapture.isReady())screenCapture.noteInteraction();return app;default:SafWorkspace local=requireWorkspace(sessionActive);switch(tool){case"workspace_info":return local.info(capabilities());case"file_read":case"code_read":return local.read(args);case"file_tree":case"code_tree":return local.tree(args);case"code_search":return local.search(args,false);case"code_grep":return local.search(args,true);case"file_edit":return local.edit(args);case"directory_create":return local.createDir(args);case"workspace_clear":return local.clear(args);case"file_ops":return local.fileOps(args);case"code_edit":return local.codeEdit(args);default:throw new IllegalArgumentException("unsupported Android workspace tool: "+tool);}}}
+    private JSONObject execute(String tool,JSONObject args,long acceptedQuestGrant,long acceptedHidGrant,java.util.function.BooleanSupplier sessionActive)throws Exception{if(!sessionActive.getAsBoolean())throw new IllegalStateException("Share settings or connection changed; retry with current capabilities");switch(tool){case"computer_observe":if(!state.computerControl()||!DeviceControlService.isReady())throw new IllegalStateException("accessibility observation is not shared");return new JSONObject().put("ok",true).put("visual",false).put("scene",DeviceControlService.scene());case"computer_screenshot":if(!state.screenObserve()||screenCapture==null||!screenCapture.isReady())throw new IllegalStateException("display observation is not shared");return withGrantedScene(screenCapture.screenshot());case"vision_start":if(!state.screenObserve()||screenCapture==null||!screenCapture.isReady())throw new IllegalStateException("display observation is not shared");JSONObject startedVision=screenCapture.visionStart(args);refreshShare();return withGrantedScene(startedVision);case"vision_status":if(!state.screenObserve()||screenCapture==null||!screenCapture.isReady())throw new IllegalStateException("display observation is not shared");return withGrantedScene(screenCapture.visionStatus());case"vision_observe":if(!state.screenObserve()||screenCapture==null||!screenCapture.isReady())throw new IllegalStateException("display observation is not shared");return withGrantedScene(screenCapture.observe(args));case"vision_stop":if(!state.screenObserve()||screenCapture==null||!screenCapture.isReady())throw new IllegalStateException("display observation is not shared");QuestShizukuSupport.setHidTransportReady(false);JSONObject stoppedVision=screenCapture.visionStop();refreshShare();return stoppedVision;case"device_info":return deviceInfo();case"clipboard_read":return clipboardRead();case"clipboard_write":return clipboardWrite(args.optString("text",""));case"computer_input":if(isQuest()&&acceptedHidGrant<0&&("mouse_down".equals(args.optString("action"))||"mouse_up".equals(args.optString("action"))))throw new IllegalStateException("Quest drag requires active local HID authorization");if(acceptedHidGrant>=0){if(!hidReady())throw new IllegalStateException("Live Vision or HID session unavailable");JSONObject hid=QuestShizukuSupport.executeHid(args,acceptedHidGrant,()->sessionActive.getAsBoolean()&&hidReady());if(screenCapture!=null&&screenCapture.isReady())screenCapture.noteInteraction();return hid;}if(!state.computerControl()||!DeviceControlService.isReady())throw new IllegalStateException("computer control is not shared");long beforeEvent=DeviceControlService.currentEventId();JSONObject input=DeviceControlService.execute(args);if(screenCapture!=null&&screenCapture.isReady())screenCapture.noteInteraction();if(args.optBoolean("observe_after",false))input.put("scene",DeviceControlService.sceneAfterInteraction(beforeEvent,args.optLong("observe_wait_ms",180)));return input;case"app_ops":boolean fullControl=state.computerControl()&&DeviceControlService.isReady();boolean quest=HelperEdition.isQuest(context.getPackageName());if(quest&&!sessionActive.getAsBoolean())throw new IllegalStateException("Quest session changed");boolean questGrant=acceptedQuestGrant>=0;if(!QuestControlPolicy.appOpsReady(fullControl,questGrant))throw new IllegalStateException("device app control is not shared");JSONObject app=questGrant?QuestAppRuntime.execute(context,args,acceptedQuestGrant,sessionActive):AndroidAppOps.execute(context,args);if(screenCapture!=null&&screenCapture.isReady())screenCapture.noteInteraction();return app;default:SafWorkspace local=requireWorkspace(sessionActive);switch(tool){case"workspace_info":return local.info(capabilities());case"file_read":case"code_read":return local.read(args);case"file_tree":case"code_tree":return local.tree(args);case"code_search":return local.search(args,false);case"code_grep":return local.search(args,true);case"file_edit":return local.edit(args);case"directory_create":return local.createDir(args);case"workspace_clear":return local.clear(args);case"file_ops":return local.fileOps(args);case"code_edit":return local.codeEdit(args);default:throw new IllegalArgumentException("unsupported Android workspace tool: "+tool);}}}
     private JSONObject clipboardRead()throws Exception{if(!state.clipboardRead())throw new IllegalStateException("clipboard read is not shared");ClipboardManager cm=(ClipboardManager)context.getSystemService(Context.CLIPBOARD_SERVICE);if(cm==null||!cm.hasPrimaryClip()||cm.getPrimaryClip()==null||cm.getPrimaryClip().getItemCount()==0)return new JSONObject().put("text","");CharSequence value=cm.getPrimaryClip().getItemAt(0).coerceToText(context);String text=value==null?"":value.toString();if(text.length()>1024*1024)text=text.substring(0,1024*1024);return new JSONObject().put("text",text);}
     private JSONObject clipboardWrite(String text)throws Exception{if(!state.clipboardWrite())throw new IllegalStateException("clipboard write is not shared");String value=text==null?"":text;if(value.length()>1024*1024)value=value.substring(0,1024*1024);ClipboardManager cm=(ClipboardManager)context.getSystemService(Context.CLIPBOARD_SERVICE);if(cm==null)throw new IllegalStateException("clipboard service unavailable");cm.setPrimaryClip(ClipData.newPlainText("AILinux Helper",value));return new JSONObject().put("ok",true).put("bytes",value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length); }
     private void stage(WebSocket socket,String id,String tool,String stage)throws Exception{socket.send(new JSONObject().put("jsonrpc","2.0").put("method","workspace/tool_stage").put("params",new JSONObject().put("request_id",id).put("tool",tool).put("stage",stage)).toString());}
@@ -552,7 +602,8 @@ final class ProtocolClient extends WebSocketListener {
                     closeTransport(false);scheduleReconnect("Executor heartbeat timeout");return;
                 }
                 boolean access=state.computerControl()&&DeviceControlService.isReady();
-                if(access!=advertisedDeviceControlReady||hidReady()!=advertisedHidReady||displayReady()!=advertisedDisplayReady){
+                if(access!=advertisedDeviceControlReady||hidReady()!=advertisedHidReady||displayReady()!=advertisedDisplayReady
+                        ||(isQuest()&&QuestAppRuntime.isGranted(context)!=advertisedQuestAppGrant)){
                     shareDirty=true;
                 }
                 try{
@@ -565,6 +616,8 @@ final class ProtocolClient extends WebSocketListener {
                     }
                     // Reconcile on the same acknowledged lease, never generate a new ID.
                     if(shareHealth.reannounceDue(now,resumedSocket,pairedLeaseAcknowledged,shareAcknowledged,displayReady()))shareDirty=true;
+                    if(isQuest()&&questShare.refreshDue(now,resumedSocket&&pairedLeaseAcknowledged,hidReady(),shareAcknowledged))
+                        shareDirty=true;
                     if(shareDirty)applyShareUpdate();
                     if(socket==ws){
                         requireQueued(socket,new JSONObject().put("jsonrpc","2.0").put("method","ping")

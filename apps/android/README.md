@@ -280,3 +280,74 @@ ZXing Core 3.5.3 is pinned, Apache-2.0, and has no additional runtime dependenci
 #### Share ID registration progress
 
 The phone, Quest and TV display an indeterminate spinner and actual elapsed monotonic time while registration is pending. Generate and Reconnect are disabled until the current attempt reaches a terminal state. The user can cancel an in-flight registration without stopping MediaProjection or deleting saved credentials; explicit Reconnect retries saved credentials. No fixed timeout or success estimate is shown, and the pairing ticket remains one-time and server-confirmed. The cancellation action ignores an already-ready lease.
+
+### Quest hardware acceptance and capability diagnostics
+
+First verify the installed package version, not just the release filename. The
+public download catalog may still reference an older release while an RC is
+being evaluated. Pair the intended AI once and wait for the durable connection
+ACK, authorize Live Vision and Shizuku, then locally approve virtual HID.
+Generating a new Share ID after approving HID invalidates the old connection
+and its consent. It must not be used as a capability refresh.
+
+The Quest panel reports the specific missing prerequisite, elapsed authorized
+session time, last announcement and local capabilities separately from the
+server ACK. The current backend ACK does not include a capability readback;
+the AI must check its own lease. A local HID state change schedules immediate
+manifest refresh; while an authorized HID session is active, a bounded
+15-second refresh reconciles the same paired lease without minting an ID.
+A server revocation, expired consent, lost vision or lock cannot be healed by
+re-announcing permission. Launcher permission remains separate from HID;
+Accessibility observation is never implied by virtual HID.
+
+Acceptance sequence (use a disposable test screen and no sensitive text):
+1. Verify installed version and connected lease, with Vision active.
+2. Start local HID only after pairing; confirm both virtual devices registered.
+3. AI checks computer_input in its actual lease. If absent, compare
+   quest_hid_state, quest_share_sent, quest_share_ack and the AI lease; use
+   Refresh capabilities (same lease), never a new ID.
+4. Relative move, click, vertical detents, individual keys. Each must produce
+   the intended visible effect; input_submitted is not foreground verification.
+5. Keep the same authorized connection for ten minutes, then use STOP HID.
+   Verify the capability disappears and subsequent input is rejected.
+6. Reconnect or rotate the share, verify that fresh local HID consent is required.
+
+Logs contain action names and readiness/announcement states only, not text,
+key payloads, Share IDs or tokens.
+
+#### Quest drag (HID mouse hold)
+
+The Quest-only `quest_hid_drag` capability marker is advertised with
+`computer_input` only during an authorized, verified virtual HID session.
+It is not a new authorization or a callable tool. The MCP action schema
+must also support `mouse_down` and `mouse_up`; until the matching
+TriForce interface is deployed and rediscovered, new actions are not
+available to agents using the old schema.
+
+Position the pointer with relative `move`, then use `mouse_down` with
+one button, one or more bounded relative `move` calls, and `mouse_up`
+with the same button. Do not send absolute coordinates. The mouse button
+bit is kept across every report chunk; click, wheel and keyboard are
+rejected during a hold. A release bypasses the normal rate limit.
+The hold releases after 10 seconds without nonzero movement or 30 seconds
+total (watchdog polling at one second); this does not set a duration limit
+on the authorized HID session. Stop HID, disconnect, lock or loss of Vision
+revokes the HID session. The service attempts fixed neutral mouse/keyboard
+reports and removes the UHID devices; independent heartbeat and process
+termination are fallbacks. A report submission is not proof of compositor
+behavior.
+
+Hardware acceptance: position at an actual panel resize handle, down,
+move toward the panel center, up; confirm visible size change and
+`held_mouse_buttons=0`. Then repeat with a movable panel handle and
+confirm position change. While holding in a disposable panel, test explicit
+STOP HID, network interruption, Vision stop and idle timeout individually.
+For revoked sessions verify later input is rejected, the mouse is not held
+and the virtual devices disappear; for idle timeout verify the mouse is
+released while the session stays active. Observe actual results in Vision.
+The `quest_hid_input` and `quest_hid_drag` logs expose only action/status
+and held mask, never typed text, credentials, or key payloads.
+Horizon OS may reject system panel resize or move via a virtual HID pointer;
+this is not assumed to work. Current Quest launcher supports list/launch/
+focus only, no supported general-purpose window resize API has been
+verified. Do not bypass the compositor or invoke hidden privileged APIs.

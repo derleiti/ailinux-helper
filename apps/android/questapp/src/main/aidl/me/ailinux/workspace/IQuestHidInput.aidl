@@ -9,4 +9,7 @@ interface IQuestHidInput {
     void click(int button, int count) = 4;
     void scroll(int detents) = 5;
     void key(int usage, int modifiers) = 6;
+    void mouseDown(int button) = 7;
+    void mouseUp(int button) = 8;
+    int heldButtons() = 9;
 }
