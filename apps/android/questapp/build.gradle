@@ -69,3 +69,35 @@ dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     testImplementation 'junit:junit:4.13.2'
 }
+
+// Local A1 experiment. Standard CI and release variants remain unchanged.
+if (providers.gradleProperty('novaA1').orNull == 'true') {
+    android.sourceSets.debug.java.srcDir 'src/nova/java'
+    android.sourceSets.testDebug.java.srcDir 'src/novaTest/java'
+    android.sourceSets.debug.manifest.srcFile 'src/nova/AndroidManifest.xml'
+    android.sourceSets.debug.assets.srcDir 'src/nova/assets'
+    android.sourceSets.debug.assets.srcDir layout.buildDirectory.dir('novaAssets')
+    android.defaultConfig.ndk.abiFilters.add('arm64-v8a')
+    dependencies {
+        debugImplementation 'net.java.dev.jna:jna:5.18.1@aar'
+        debugImplementation 'com.alphacephei:vosk-android:0.3.75@aar'
+    }
+    def modelArchive = providers.gradleProperty('novaModel')
+    def prepare = tasks.register('prepareNovaModel') {
+        doLast {
+            if (!modelArchive.present) throw new GradleException('Pass -PnovaModel=/absolute/path/to/verified-model.zip')
+            def archive = file(modelArchive.get())
+            def digest = { f -> java.security.MessageDigest.getInstance('SHA-256').digest(f.bytes).encodeHex().toString() }
+            if (digest(archive) != 'b7e53c90b1f0a38456f4cd62b366ecd58803cd97cd42b06438e2c131713d5e43')
+                throw new GradleException('Nova model checksum mismatch')
+            def dest = layout.buildDirectory.dir('novaAssets').get().asFile
+            project.sync { from zipTree(archive); into dest }
+            def index = new File(dest, 'nova.sha256')
+            def files = fileTree(dest).files.sort { it.path }
+            index.withWriter('UTF-8') { out ->
+                files.each { f -> out.println(digest(f) + ' ' + dest.toPath().relativize(f.toPath())) }
+            }
+        }
+    }
+    tasks.matching { it.name == 'preDebugBuild' }.configureEach { dependsOn prepare }
+}

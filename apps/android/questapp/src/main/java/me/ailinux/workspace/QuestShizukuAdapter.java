@@ -102,6 +102,15 @@ final class QuestShizukuAdapter implements QuestShizukuSupport.Adapter {
     }
 
     @Override public void addControls(Activity activity, LinearLayout layout) {
+        android.content.Intent local = new android.content.Intent().setClassName(
+                activity, "me.ailinux.workspace.NovaActivity");
+        if (local.resolveActivityInfo(activity.getPackageManager(), 0) != null) {
+            Button nova = new Button(activity);
+            nova.setText("Nova · Offline-Sprachtest");
+            nova.setOnClickListener(v -> activity.startActivity(local));
+            layout.addView(nova, 0);
+        }
+
         TextView status = new TextView(activity);
         status.setText(summary());
         Button authorize = new Button(activity);

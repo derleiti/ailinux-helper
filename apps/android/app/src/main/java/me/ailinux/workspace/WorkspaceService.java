@@ -26,8 +26,12 @@ public class WorkspaceService extends Service implements ProtocolClient.Listener
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
 
+    // Main-thread interlock before any executor, capture or reconnect initialization.
+    static Runnable beforeExecutorStart;
+
     @Override public void onCreate(){
         super.onCreate();
+        if (beforeExecutorStart != null) beforeExecutorStart.run();
         active=true;
         currentStatus="Starting Helper…";
         createChannel();
