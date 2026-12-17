@@ -2,3 +2,4 @@ pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal()
 dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
 rootProject.name = 'AILinuxWorkspace'
 include ':app', ':tvapp', ':questapp'
+if (providers.gradleProperty('novaStandalone').orNull == 'true') include ':novaapp'

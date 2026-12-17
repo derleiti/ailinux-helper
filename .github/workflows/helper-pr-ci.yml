@@ -61,7 +61,7 @@ jobs:
           rc=${PIPESTATUS[1]}
           set -o pipefail
           (( rc == 0 )) || exit "$rc"
-          "$sdkmanager" "platform-tools" "platforms;android-35" "build-tools;34.0.0"
+          "$sdkmanager" "platform-tools" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
       - name: Build, test and lint Android, TV and Quest
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :tvapp:assembleDebug :tvapp:lintDebug :questapp:testDebugUnitTest :questapp:assembleDebug :questapp:lintDebug
       - name: Verify ZXing attribution in all debug APKs
@@ -88,3 +88,21 @@ jobs:
           name: helper-pr-quest-debug-not-production
           path: apps/android/questapp/build/outputs/apk/debug/questapp-debug.apk
           if-no-files-found: error
+      - name: Verify standalone offline Nova for Android and Quest
+        if: github.head_ref == 'feat/quest-nova-a1-local'
+        shell: bash
+        run: |
+          set -euo pipefail
+          model="$RUNNER_TEMP/vosk-model-small-de-0.15.zip"
+          curl -fsS --retry 2 --max-time 180 https://alphacephei.com/vosk/models/vosk-model-small-de-0.15.zip -o "$model"
+          ./gradlew --no-daemon -PnovaStandalone=true -PnovaModel="$model" :novaapp:testDebugUnitTest :novaapp:lintDebug :novaapp:assembleDebug
+          bash novaapp/verify.sh
+      - name: Retain standalone Nova test APK and checksums
+        if: github.head_ref == 'feat/quest-nova-a1-local'
+        uses: actions/upload-artifact@v7
+        with:
+          name: Nova-A1-Android-Quest-arm64
+          path: apps/android/novaapp/build/verified/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

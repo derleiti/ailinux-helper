@@ -16,7 +16,7 @@ public final class NovaActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable interlock = () -> halt("Helper aktiv · Test beendet");
     private NovaAudio audio;
-    private StateStore grants;
+    private NovaHost host;
     private TextView status, preview, capability;
     private LinearLayout keyboard;
     private Button speak, end, reset, discard, manual, check;
@@ -33,25 +33,19 @@ public final class NovaActivity extends Activity {
     };
 
     private boolean isolated() {
-        return resumed && hasWindowFocus() && watching && NovaSession.isolated(
-                networks.getAllNetworks().length != 0,
-                WorkspaceService.isActive() || grants.executorWanted(),
-                grants.computerControl() || DeviceControlService.isReady(),
-                QuestShizukuSupport.hidReady() || QuestAppRuntime.isGranted(this),
-                grants.screenObserve() || grants.screenActivationPending(),
-                grants.clipboardRead() || grants.clipboardWrite());
+        return resumed && hasWindowFocus() && watching && host.isolated(networks.getAllNetworks().length != 0);
     }
 
     private boolean safe() {
         if (isolated()) return true;
-        halt("Offline gehen · Helper-Verbindung, Fernsteuerung, Bedienungshilfe, App-Start, Vision und Zwischenablage prüfen");
+        halt(host.blocked());
         return false;
     }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        grants = new StateStore(this);
+        host = new NovaHost(this);
         networks = getSystemService(ConnectivityManager.class);
         LinearLayout root = column();
         root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -59,14 +53,28 @@ public final class NovaActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 30) root.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
         root.setBackgroundColor(Color.rgb(12, 21, 33));
         root.setPadding(16, 12, 16, 12);
-        label(root, "Nova  ·  Vosk Deutsch  ·  nur lokal  ·  Mikrofon max. 15 s");
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets edges = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(16 + edges.left, 12 + edges.top, 16 + edges.right, 12 + edges.bottom);
+                return insets;
+            });
+        }
+        label(root, host.headset ? "Nova · Quest · Vosk DE · 15 s" : "Nova · Vosk DE · 15 s");
         status = label(root, "Bereit");
+        status.setMaxLines(2);
         LinearLayout controls = row(root);
         speak = button(controls, "Sprechen", this::start);
         end = button(controls, "Beenden", this::finishSpeech);
-        discard = button(controls, "Verwerfen", () -> clear(false, "Verworfen · bereit"));
+
         button(controls, "NOT-STOPP", () -> halt("Gestoppt")).setBackgroundColor(Color.rgb(164, 33, 39));
-        LinearLayout second = row(root);
+        ScrollView scroll = new ScrollView(this);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout body = column();
+        scroll.addView(body);
+        LinearLayout second = row(body);
+        discard = button(second, "Verwerfen", () -> clear(false, "Verworfen · bereit"));
         reset = button(second, "Aktivieren", () -> {
             if (safe()) { session.reset(); render("Bereit · Sprechen drücken"); }
         });
@@ -77,11 +85,6 @@ public final class NovaActivity extends Activity {
                 render("Lokale Eingabe");
             }
         });
-        button(second, "Schließen", () -> { halt("Geschlossen"); finish(); });
-        ScrollView scroll = new ScrollView(this);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout body = column();
-        scroll.addView(body);
         preview = label(body, "");
         preview.setSaveEnabled(false);
         preview.setTextIsSelectable(false);
@@ -104,13 +107,15 @@ public final class NovaActivity extends Activity {
             }
             showDraft();
         });
-        capability = label(body, "Android API " + Build.VERSION.SDK_INT + " · Horizon-Version separat prüfen");
+        capability = label(body, "Android API " + Build.VERSION.SDK_INT + (host.headset ? " · Horizon-Version prüfen" : " · Lokales Offline-Panel"));
         check = button(row(body), "Horizon ≥ v210 bestätigt · lokale Sprachen prüfen", () -> {
             if (session.phase == READY && safe()) {
                 capability.setText("Lokale Prüfung …");
                 probe.check(this, capability::setText);
             }
         });
+        if (!host.headset) check.setVisibility(View.GONE);
+        button(row(body), "Schließen", () -> { halt("Geschlossen"); finish(); });
         setContentView(root);
         render("Bereit · offline · keine Übertragung");
     }
@@ -235,7 +240,7 @@ public final class NovaActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        WorkspaceService.beforeExecutorStart = interlock;
+        host.enter(interlock);
         if (Build.VERSION.SDK_INT < 30) {
             halt("Datenschutzprüfung erfordert Android API 30");
             return;
@@ -258,7 +263,7 @@ public final class NovaActivity extends Activity {
         main.removeCallbacks(tick);
         if (watching) networks.unregisterNetworkCallback(network);
         watching = false;
-        if (WorkspaceService.beforeExecutorStart == interlock) WorkspaceService.beforeExecutorStart = null;
+        host.leave(interlock);
         super.onPause();
     }
 
@@ -288,6 +293,7 @@ public final class NovaActivity extends Activity {
         Button b = new Button(this);
         b.setText(title);
         b.setTextSize(16);
+        b.setAutoSizeTextTypeUniformWithConfiguration(11, 16, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         b.setAllCaps(false);
         b.setMinHeight((int) (56 * getResources().getDisplayMetrics().density));
         b.setPadding(2, 2, 2, 2);
