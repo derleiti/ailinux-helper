@@ -24,10 +24,10 @@ class ReleaseManifestTest(unittest.TestCase):
         self.output = self.root / 'release.json'
         for name, _ in module.ARTIFACTS.values():
             (self.artifacts / name.format(v=self.version)).write_bytes(name.encode())
-        pyodide = self.root / 'apps/web/vendor/pyodide' / module.PYODIDE_VERSION
-        pyodide.mkdir(parents=True)
+        self.pyodide = self.root / 'apps/web/vendor/pyodide' / module.PYODIDE_VERSION
+        self.pyodide.mkdir(parents=True)
         for name in module.PYODIDE_FILES:
-            (pyodide / name).write_bytes(name.encode())
+            (self.pyodide / name).write_bytes(name.encode())
 
     def generate(self):
         return subprocess.run([sys.executable, str(SCRIPT), '--version', self.version,
@@ -45,6 +45,36 @@ class ReleaseManifestTest(unittest.TestCase):
             self.assertEqual(spec['version'], self.version)
             self.assertEqual(spec['size'], len(data))
             self.assertEqual(spec['sha256'], hashlib.sha256(data).hexdigest())
+
+        web_files = manifest['webmcp']['pyodide']['files']
+        self.assertEqual(set(web_files), set(module.PYODIDE_FILES))
+        for name, spec in web_files.items():
+            data = (self.pyodide / name).read_bytes()
+            self.assertEqual(spec['size'], len(data))
+            self.assertEqual(spec['sha256'], hashlib.sha256(data).hexdigest())
+
+    def test_missing_or_empty_pyodide_asset_cannot_write_manifest(self):
+        asset = self.pyodide / 'pyodide.asm.wasm'
+        for condition in ('missing', 'empty'):
+            for previous in (None, b'previous release manifest\n'):
+                with self.subTest(condition=condition, previous=previous is not None):
+                    if condition == 'missing':
+                        asset.unlink(missing_ok=True)
+                    else:
+                        asset.write_bytes(b'')
+                    if previous is None:
+                        self.output.unlink(missing_ok=True)
+                    else:
+                        self.output.write_bytes(previous)
+
+                    result = self.generate()
+
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(asset.name, result.stderr)
+                    if previous is None:
+                        self.assertFalse(self.output.exists())
+                    else:
+                        self.assertEqual(self.output.read_bytes(), previous)
 
     def test_mixed_release_is_rejected(self):
         preview = self.version + "-rc.1"
