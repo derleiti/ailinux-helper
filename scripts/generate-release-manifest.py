@@ -67,7 +67,10 @@ def main() -> int:
         path = pyroot / name
         if not path.is_file():
             raise SystemExit(f"Missing Pyodide asset: {path}")
-        pyfiles[name] = {"size": path.stat().st_size, "sha256": digest(path)}
+        size = path.stat().st_size
+        if size == 0:
+            raise SystemExit(f"Empty Pyodide asset: {path}")
+        pyfiles[name] = {"size": size, "sha256": digest(path)}
     document = {
         "schema_version": 1,
         "helper_version": version,
