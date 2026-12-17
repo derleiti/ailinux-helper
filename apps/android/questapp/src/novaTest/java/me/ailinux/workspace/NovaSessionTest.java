@@ -80,9 +80,12 @@ public class NovaSessionTest {
                 (name.equals("nova.sha256") ? "wrong " + path : "corrupt").getBytes("UTF-8"));
         assertThrows(java.io.IOException.class, () -> NovaModel.prepare(dir, assets));
         assertFalse(new java.io.File(dir, path).exists());
-        java.nio.file.Files.delete(new java.io.File(dir, path + ".tmp").toPath());
-        java.nio.file.Files.delete(new java.io.File(dir, NovaModel.NAME).toPath());
-        java.nio.file.Files.delete(dir.toPath());
+        java.io.File published = new java.io.File(dir, NovaModel.NAME);
+        assertFalse(published.isFile());
+        java.nio.file.Files.walk(dir.toPath())
+                .sorted(java.util.Comparator.reverseOrder())
+                .forEach(f -> { try { java.nio.file.Files.delete(f); }
+                        catch (java.io.IOException ignored) { } });
     }
 
     @Test public void speechProxyIgnoresSilenceAndUsesOnlyReadSamples() {
