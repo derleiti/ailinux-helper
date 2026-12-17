@@ -21,7 +21,7 @@ final class NovaHost {
                 grants.clipboardRead() || grants.clipboardWrite());
     }
 
-    String blocked() { return "Offline gehen · Helper, Fernsteuerung, App-Start, Vision und Zwischenablage prüfen"; }
+    String blocked(boolean online) { return (online ? "Netzwerk aktiv · " : "") + "Helper, Fernsteuerung, App-Start, Vision und Zwischenablage prüfen"; }
     void enter(Runnable stop) { WorkspaceService.beforeExecutorStart = stop; }
     void leave(Runnable stop) {
         if (WorkspaceService.beforeExecutorStart == stop) WorkspaceService.beforeExecutorStart = null;

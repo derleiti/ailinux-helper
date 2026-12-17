@@ -38,7 +38,7 @@ public final class NovaActivity extends Activity {
 
     private boolean safe() {
         if (isolated()) return true;
-        halt(host.blocked());
+        halt(host.blocked(networks.getAllNetworks().length != 0));
         return false;
     }
 
@@ -63,7 +63,7 @@ public final class NovaActivity extends Activity {
         }
         label(root, host.headset ? "Nova · Quest · Vosk DE · 15 s" : "Nova · Vosk DE · 15 s");
         status = label(root, "Bereit");
-        status.setMaxLines(2);
+        status.setMaxLines(6);
         LinearLayout controls = row(root);
         speak = button(controls, "Sprechen", this::start);
         end = button(controls, "Beenden", this::finishSpeech);
