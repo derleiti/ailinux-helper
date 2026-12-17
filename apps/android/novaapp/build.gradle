@@ -30,8 +30,8 @@ android {
     sourceSets.debug.java {
         srcDir '../questapp/src/nova/java'
         exclude '**/NovaAudio.java', '**/NovaModel.java'
-        srcDir '../novawhisper/java'
     }
+    sourceSets.main.java.srcDir '../novawhisper/java'
     sourceSets.testDebug.java.srcDir '../questapp/src/novaTest/java'
     sourceSets.debug.assets.srcDir '../novawhisper/assets'
 }
