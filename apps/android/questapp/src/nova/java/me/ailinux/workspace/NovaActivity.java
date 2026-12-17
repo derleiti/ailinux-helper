@@ -61,7 +61,7 @@ public final class NovaActivity extends Activity {
                 return insets;
             });
         }
-        label(root, host.headset ? "Nova · Quest · Vosk DE · 15 s" : "Nova · Vosk DE · 15 s");
+        label(root, host.headset ? "Nova · Quest · DE · 15 s" : "Nova · DE · 15 s");
         status = label(root, "Bereit");
         status.setMaxLines(6);
         LinearLayout controls = row(root);
@@ -147,7 +147,7 @@ public final class NovaActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 72);
             return;
         }
-        render("Modell wird lokal geprüft und geladen …");
+        render("Modell wird lokal geprüft …");
         audio = new NovaAudio();
         audio.launch(getApplicationContext(), new NovaAudio.Events() {
             public void live(long time) { main.post(() -> {
@@ -171,7 +171,7 @@ public final class NovaActivity extends Activity {
                     preview.getViewTreeObserver().registerFrameCommitCallback(() -> {
                         if (session.id == token && session.phase == PREVIEW) {
                             long ms = SystemClock.elapsedRealtime() - lastVoice;
-                            status.setText("Vorschau · Sprachende geschätzt bis Bildübergabe " + ms + " ms");
+                            status.setText("Vorschau · Verarbeitung bis Bildübergabe " + ms + " ms");
                         }
                     });
                     preview.invalidate();

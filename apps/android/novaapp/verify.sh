@@ -22,13 +22,12 @@ if actual != expected:
     raise SystemExit("Unexpected permissions or package")
 with zipfile.ZipFile(sys.argv[1]) as apk:
     libs = {n for n in apk.namelist() if n.endswith(".so")}
-    required = {"lib/arm64-v8a/libvosk.so": "06965ebb4e5eb3a9e4a815755e178d9553392e3fe8d3d368ac46952ad3694173",
-                "lib/arm64-v8a/libjnidispatch.so": "abc26e994517bcaa3309acdb0a27373864086c7569c89d3087b8626fada9ef06"}
-    if libs != set(required):
-        raise SystemExit("Unexpected native library set")
+    if libs != {"lib/arm64-v8a/libnova-whisper.so"}:
+        raise SystemExit("Unexpected native library set: " + repr(sorted(libs)))
+    required = {}
     lines = apk.read("assets/nova.sha256").decode().splitlines()
-    if len(lines) != 15:
-        raise SystemExit("Unexpected model file count")
+    if lines != ["ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb ggml-small-q5_1.bin"]:
+        raise SystemExit("Unexpected model index")
     for line in lines:
         digest, name = line.split()
         required["assets/" + name] = digest

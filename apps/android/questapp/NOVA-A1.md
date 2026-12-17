@@ -62,3 +62,23 @@ The single universal standalone APK from commit 3f89ef8 is superseded. Nova A1 s
 | Nova-A1-Quest-arm64.apk | novaquestapp | me.ailinux.nova.a1.quest | Meta Quest 3/3S 2D panel, controller/laser |
 
 Neither APK has the INTERNET permission; both keep RECORD_AUDIO and ACCESS_NETWORK_STATE only, the 15-second limit, private editing and all isolation gates. CI builds, tests, lints and verifies each APK separately (package, permissions, ARM64 libraries, model hashes, signature, alignment) and retains two artifacts with SHA256SUMS. The integrated opt-in Quest debug panel (`-PnovaA1=true`) is unchanged. No merge, release or installation is authorized; phone/tablet and Quest hardware acceptance remain separate pending gates.
+
+## Whisper standalone test (Markus, 2026-12-17)
+
+Pixel hardware test showed the small German Vosk model recognized Markus's
+voice poorly; he has good experience with Whisper. The two standalone APKs
+therefore replace Vosk with local whisper.cpp v1.9.6 (pinned commit
+96ec4d9823e9d0211944172da35f9f29134af990, cloned in CI, not vendored) and the
+bundled multilingual ggml-small-q5_1 model (190,085,487 bytes, SHA-256
+ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb, downloaded
+in CI from huggingface.co/ggerganov/whisper.cpp at pinned revision
+5359861c739e955e79d9a303bcbc70fb988958b1 and hash-verified; no runtime
+download, no INTERNET permission). Language is fixed to German with an
+initial prompt naming AILinux, TriForce, ProjectSheets, Nova, Brumo and
+Markus. Recording keeps the 15-second limit and isolation gates; audio is
+held in RAM only, transcribed after recording ends, then wiped. The model is
+copied hash-verified into no-backup storage (about 230 MB free required).
+The integrated opt-in Quest panel (`-PnovaA1=true`) remains on Vosk.
+Hardware gates now: recognition quality for Markus's voice, transcription
+latency and battery/thermal behaviour on Pixel and Quest, bubble/panel
+behaviour, audio privacy. No merge, release or installation is authorized.
