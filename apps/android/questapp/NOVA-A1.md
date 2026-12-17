@@ -51,3 +51,14 @@ Do not install this debug APK over the published app. Same me.ailinux.workspace.
 After separate approval for a compatible build, start offline with no active executor, control, launch, clipboard, accessibility service or Vision. Preserve existing leases. If blocked, leave the panel. Open Nova · Offline-Sprachtest. Only confirm Horizon ≥ v210 if verified. Sprechen requests permission, then Aktivieren and Sprechen start capture. Wait for Aufnahme. Beenden finalizes. Edit locally, Verwerfen clears. NOT-STOPP clears and locks. Check denial, repeated taps, focus loss, timeout, cancellation during load and recognition, and attempted remote start. Verify no capture during preview. Compare destinations and synthetic receiver outcomes without retaining content. Test ordinary Helper regression separately with grants.
 
 Record only sentence number, correctness, ASR ms, confirmation and total ms (N/A in A1), error, anonymized evidence and test conditions. First attempts 1–20 pending. Require 16/20 exact after case, punctuation and whitespace normalization. For 1–10 require 8/10 strictly below 3000 ms. Frame-commit proxy uses last PCM block above RMS 500, up to 40 ms block duration plus unknown input buffering, noise, decode backlog and display lag. Validate actual speech end and panel visibility separately. No audio retention. A2, 30-minute lease and answer timing deferred.
+
+## Two-APK split (Markus, 2026-12-17)
+
+The single universal standalone APK from commit 3f89ef8 is superseded. Nova A1 ships as two separate debug test APKs sharing the same Vosk panel sources (`questapp/src/nova/java`), with platform UI, manifests and artifacts kept apart:
+
+| APK | Module | Package | Target |
+| --- | --- | --- | --- |
+| Nova-A1-Android-arm64.apk | novaapp | me.ailinux.nova.a1 | Android smartphones/tablets, bubble/resizable |
+| Nova-A1-Quest-arm64.apk | novaquestapp | me.ailinux.nova.a1.quest | Meta Quest 3/3S 2D panel, controller/laser |
+
+Neither APK has the INTERNET permission; both keep RECORD_AUDIO and ACCESS_NETWORK_STATE only, the 15-second limit, private editing and all isolation gates. CI builds, tests, lints and verifies each APK separately (package, permissions, ARM64 libraries, model hashes, signature, alignment) and retains two artifacts with SHA256SUMS. The integrated opt-in Quest debug panel (`-PnovaA1=true`) is unchanged. No merge, release or installation is authorized; phone/tablet and Quest hardware acceptance remain separate pending gates.

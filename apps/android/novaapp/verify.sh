@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # Run from apps/android after the standalone build.
+# Args: module package output-apk (defaults: Android smartphone/tablet APK).
+module="${1:-novaapp}"
+package="${2:-me.ailinux.nova.a1}"
+output="${3:-Nova-A1-Android-arm64.apk}"
 set -euo pipefail
 sdk="$ANDROID_HOME/build-tools/35.0.0"
-apk=novaapp/build/outputs/apk/debug/novaapp-debug.apk
-out=novaapp/build/verified
+apk="$module/build/outputs/apk/debug/$module-debug.apk"
+out="$module/build/verified"
 mkdir -p "$out"
 "$sdk/apksigner" verify --print-certs "$apk" | grep 'certificate SHA-256' > "$out/signer.txt"
 "$sdk/zipalign" -c -P 16 4 "$apk"
 "$sdk/aapt" dump permissions "$apk" > "$out/permissions.txt"
-python3 - "$apk" "$out" <<'PY'
+python3 - "$apk" "$out" "$package" <<'PY'
 import hashlib, pathlib, sys, zipfile
-expected = {"package: me.ailinux.nova.a1",
+expected = {"package: " + sys.argv[3],
             "uses-permission: name='android.permission.RECORD_AUDIO'",
             "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'"}
 actual = set((pathlib.Path(sys.argv[2]) / "permissions.txt").read_text().splitlines())
@@ -32,5 +36,5 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
         if hashlib.sha256(apk.read(name)).hexdigest() != digest:
             raise SystemExit("Hash mismatch " + name)
 PY
-cp "$apk" "$out/Nova-A1-Android-Quest-arm64.apk"
-(cd "$out" && sha256sum Nova-A1-Android-Quest-arm64.apk | tee SHA256SUMS && cat signer.txt)
+cp "$apk" "$out/$output"
+(cd "$out" && sha256sum "$output" | tee SHA256SUMS && cat signer.txt)

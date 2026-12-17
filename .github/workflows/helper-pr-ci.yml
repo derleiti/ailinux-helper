@@ -88,21 +88,31 @@ jobs:
           name: helper-pr-quest-debug-not-production
           path: apps/android/questapp/build/outputs/apk/debug/questapp-debug.apk
           if-no-files-found: error
-      - name: Verify standalone offline Nova for Android and Quest
+      - name: Verify standalone offline Nova Android and Quest APKs
         if: github.head_ref == 'feat/quest-nova-a1-local'
         shell: bash
         run: |
           set -euo pipefail
           model="$RUNNER_TEMP/vosk-model-small-de-0.15.zip"
           curl -fsS --retry 2 --max-time 180 https://alphacephei.com/vosk/models/vosk-model-small-de-0.15.zip -o "$model"
-          ./gradlew --no-daemon -PnovaStandalone=true -PnovaModel="$model" :novaapp:testDebugUnitTest :novaapp:lintDebug :novaapp:assembleDebug
+          ./gradlew --no-daemon -PnovaStandalone=true -PnovaModel="$model" :novaapp:testDebugUnitTest :novaapp:lintDebug :novaapp:assembleDebug :novaquestapp:testDebugUnitTest :novaquestapp:lintDebug :novaquestapp:assembleDebug
           bash novaapp/verify.sh
-      - name: Retain standalone Nova test APK and checksums
+          bash novaquestapp/verify.sh
+      - name: Retain standalone Nova Android APK and checksums
         if: github.head_ref == 'feat/quest-nova-a1-local'
         uses: actions/upload-artifact@v7
         with:
-          name: Nova-A1-Android-Quest-arm64
+          name: Nova-A1-Android-arm64
           path: apps/android/novaapp/build/verified/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Retain standalone Nova Quest APK and checksums
+        if: github.head_ref == 'feat/quest-nova-a1-local'
+        uses: actions/upload-artifact@v7
+        with:
+          name: Nova-A1-Quest-arm64
+          path: apps/android/novaquestapp/build/verified/
           if-no-files-found: error
           compression-level: 0
           retention-days: 14

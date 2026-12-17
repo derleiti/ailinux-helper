@@ -1,0 +1,26 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'me.ailinux.workspace'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'me.ailinux.nova.a1.quest'
+        minSdk 30
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0-a1'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.debug.java.srcDir '../questapp/src/nova/java'
+    sourceSets.testDebug.java.srcDir '../questapp/src/novaTest/java'
+    sourceSets.debug.assets.srcDir '../questapp/src/nova/assets'
+}
+
+androidComponents {
+    beforeVariants(selector().withBuildType("release")) { it.enable = false }
+}
+dependencies { testImplementation 'junit:junit:4.13.2' }
+apply from: rootProject.file('nova-model.gradle')

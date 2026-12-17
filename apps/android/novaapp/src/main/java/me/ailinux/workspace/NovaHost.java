@@ -2,7 +2,6 @@ package me.ailinux.workspace;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Context;
-import android.os.Build;
 import android.view.accessibility.AccessibilityManager;
 
 final class NovaHost {
@@ -11,8 +10,7 @@ final class NovaHost {
 
     NovaHost(Context context) {
         accessibility = context.getSystemService(AccessibilityManager.class);
-        headset = NovaDevice.headset(context.getPackageManager()
-                .hasSystemFeature("android.hardware.vr.headtracking"), Build.MANUFACTURER, Build.MODEL);
+        headset = false; // Android smartphone/tablet build; Quest has its own APK.
     }
 
     boolean isolated(boolean online) {
