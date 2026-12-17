@@ -1,0 +1,26 @@
+// Standalone Nova A1 Whisper build: pinned model file, no runtime download.
+android.sourceSets.debug.assets.srcDir layout.buildDirectory.dir('novaWhisperAssets')
+android.defaultConfig.ndk.abiFilters.add('arm64-v8a')
+def modelFile = providers.gradleProperty('novaWhisperModel')
+def prepare = tasks.register('prepareNovaWhisperModel') {
+    doLast {
+        if (!modelFile.present)
+            throw new GradleException('Pass -PnovaWhisperModel=/absolute/path/to/ggml-small-q5_1.bin')
+        def model = file(modelFile.get())
+        def digest = { f ->
+            def sha = java.security.MessageDigest.getInstance('SHA-256')
+            f.withInputStream { input ->
+                byte[] buf = new byte[65536]
+                for (int n; (n = input.read(buf)) != -1;) sha.update(buf, 0, n)
+            }
+            sha.digest().encodeHex().toString()
+        }
+        if (digest(model) != 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb')
+            throw new GradleException('Whisper model checksum mismatch')
+        def dest = layout.buildDirectory.dir('novaWhisperAssets').get().asFile
+        project.sync { from model; into dest }
+        new File(dest, 'nova.sha256').text =
+            'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb ggml-small-q5_1.bin\n'
+    }
+}
+tasks.matching { it.name == 'preDebugBuild' }.configureEach { dependsOn prepare }
