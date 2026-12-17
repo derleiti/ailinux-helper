@@ -7,8 +7,6 @@ on:
         description: Build all staging artifacts at this Helper version (no publication)
         required: false
         type: string
-  push:
-    tags: ['v*']
 
 permissions:
   contents: read

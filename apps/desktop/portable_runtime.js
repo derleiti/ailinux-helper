@@ -63,6 +63,8 @@ function portalBridgePath() {
 
 
 let portalProbe = null;
+let portalProbeAt = 0;
+let portalProbeReason = 'not_checked';
 let portalChild = null;
 let portalSeq = 0;
 let portalBuffer = '';
@@ -81,23 +83,40 @@ function linuxWaylandSession() { return linuxSessionType() === 'wayland'; }
 
 function portalInputAvailable() {
   if (process.platform !== 'linux') return false;
-  if (portalProbe !== null) return portalProbe;
+  if (portalChild && !portalChild.killed) return true;
+  const now = Date.now();
+  // A transient D-Bus failure must not permanently disable native input.
+  if (portalProbe !== null && now - portalProbeAt < (portalProbe ? 30000 : 5000)) return portalProbe;
+  portalProbeAt = now;
   const python = systemPython();
   const bridge = portalBridgePath();
-  if (!python || !fs.existsSync(bridge)) return (portalProbe = false);
+  if (!python || !fs.existsSync(bridge)) {
+    portalProbeReason = 'python_or_bridge_missing';
+    return (portalProbe = false);
+  }
   try {
     execFileSync(python, ['-c', 'import dbus,gi; b=dbus.SessionBus(); o=b.get_object("org.freedesktop.portal.Desktop","/org/freedesktop/portal/desktop"); p=dbus.Interface(o,"org.freedesktop.DBus.Properties"); assert int(p.Get("org.freedesktop.portal.RemoteDesktop","AvailableDeviceTypes")) & 3'], { timeout: 3000, stdio: 'ignore', env: process.env });
     portalProbe = true;
+    portalProbeReason = 'portal_available';
   } catch {
     portalProbe = false;
+    portalProbeReason = 'portal_probe_failed_or_timed_out';
   }
   return portalProbe;
 }
 
+function chooseLinuxInputAdapter(session, portalAvailable, x11Available) {
+  if (session === 'x11' && x11Available) return 'xdotool';
+  if (portalAvailable) return 'xdg-remote-desktop-portal';
+  // Xwayland does not provide a trusted global Wayland pointer mapping.
+  return '';
+}
+
 function linuxInputAdapter() {
-  if (!linuxWaylandSession() && which('xdotool')) return 'xdotool';
-  if (portalInputAvailable()) return 'xdg-remote-desktop-portal';
-  return which('xdotool') ? 'xdotool' : '';
+  const session = linuxSessionType();
+  const x11Available = session === 'x11' && Boolean(which('xdotool'));
+  if (x11Available) return chooseLinuxInputAdapter(session, false, true);
+  return chooseLinuxInputAdapter(session, portalInputAvailable(), false);
 }
 
 function rejectPortalPending(error) {
@@ -108,6 +127,8 @@ function rejectPortalPending(error) {
 function stopPortalInput() {
   const child = portalChild;
   portalChild = null;
+  portalProbe = null;
+  portalProbeAt = 0;
   portalBuffer = '';
   rejectPortalPending(new Error('XDG RemoteDesktop input session revoked'));
   if (child) {
@@ -151,11 +172,13 @@ function ensurePortalChild() {
   child.on('exit', (code, signal) => {
     if (portalChild !== child) return;
     portalChild = null;
+    portalProbe = null;
     rejectPortalPending(new Error(`XDG RemoteDesktop bridge exited (${code ?? signal ?? 'unknown'})`));
   });
   child.on('error', (error) => {
     if (portalChild !== child) return;
     portalChild = null;
+    portalProbe = null;
     rejectPortalPending(error);
   });
   return child;
@@ -204,16 +227,19 @@ async function accessibilityScene() {
 }
 
 function capabilities() {
+  const adapter = inputAdapter();
+  const windows = windowAdapter();
   return {
     platform: process.platform,
     process: true,
     services: process.platform === 'win32' ? Boolean(powershell()) : Boolean(which(process.platform === 'darwin' ? 'launchctl' : 'systemctl')),
     apps: true,
-    windows: Boolean(windowAdapter()),
-    input: Boolean(inputAdapter()),
-    window_adapter: windowAdapter() || 'unavailable',
-    input_adapter: inputAdapter() || 'unavailable',
-    input_actions: !inputAdapter() ? [] : ['click', 'double_click', ...(process.platform === 'darwin' ? [] : ['move']), 'scroll', 'type', 'key', ...(inputAdapter() === 'xdg-remote-desktop-portal' ? ['swipe'] : [])],
+    windows: Boolean(windows),
+    input: Boolean(adapter),
+    window_adapter: windows || 'unavailable',
+    input_adapter: adapter || 'unavailable',
+    input_adapter_reason: process.platform === 'linux' ? (adapter === 'xdotool' ? 'native_x11_session' : portalProbeReason) : '',
+    input_actions: !adapter ? [] : ['click', 'double_click', ...(process.platform === 'darwin' ? [] : ['move']), 'scroll', 'type', 'key', ...(adapter === 'xdg-remote-desktop-portal' ? ['swipe'] : [])],
     linux_session: process.platform === 'linux' ? linuxSessionType() : '',
   };
 }
@@ -476,8 +502,11 @@ async function computerInput(args = {}) {
   }
   if (!['click', 'double_click', 'move', 'scroll', 'type', 'key'].includes(action)) throw new Error('unsupported input action');
   if (process.platform === 'linux') {
-    if (linuxInputAdapter() === 'xdg-remote-desktop-portal') return portalComputerInput(args);
-    const xdotool = which('xdotool'); if (!xdotool) throw new Error('computer input unavailable: no XDG RemoteDesktop portal or xdotool adapter is available');
+    const adapter = linuxInputAdapter();
+    if (adapter === 'xdg-remote-desktop-portal') return portalComputerInput(args);
+    if (adapter !== 'xdotool' || linuxSessionType() !== 'x11')
+      throw new Error('native input unavailable: Wayland requires an authorized XDG RemoteDesktop portal; X11 fallback is disabled');
+    const xdotool = which('xdotool'); if (!xdotool) throw new Error('X11 input adapter unavailable');
     const x = Math.trunc(Number(args.x || 0)), y = Math.trunc(Number(args.y || 0));
     if (action === 'move') return run(xdotool, ['mousemove', String(x), String(y)]);
     if (action === 'click' || action === 'double_click') {
@@ -516,4 +545,4 @@ async function computerInput(args = {}) {
   return run(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script, String(x), String(y), action, String(Math.trunc(Number(args.delta_y || 0)))]);
 }
 
-module.exports = { which, run, capabilities, processOps, serviceOps, appOps, windowOps, computerInput, windowAdapter, inputAdapter, linuxSessionType, linuxWaylandSession, portalInputAvailable, linuxLauncherEntries, stopPortalInput, accessibilityScene };
+module.exports = { which, run, capabilities, processOps, serviceOps, appOps, windowOps, computerInput, windowAdapter, inputAdapter, linuxSessionType, linuxWaylandSession, portalInputAvailable, linuxLauncherEntries, stopPortalInput, accessibilityScene, chooseLinuxInputAdapter };

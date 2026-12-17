@@ -805,7 +805,7 @@ test('Quest drag is local-HID gated and cleanup cannot emit non-neutral input af
   assert.match(session,/s\.generation != grant \|\| !ready\(\)/);
   assert.match(session,/case "mouse_down": case "mouse_up":[\s\S]*?requireDispatch\(s,sessionActive\);[\s\S]*?remote\.mouseDown\(heldButton\)/);
   assert.match(service,/private void beginAction\(\) \{\s*requireOwner\(\);\s*if \(!live\(\)\)/);
-  assert.match(service,/public void mouseUp\(int button\)[\s\S]*?requireOwner\(\);\s*if\(!live\(\)\)/);
+  assert.match(service,/public boolean mouseUp\(int button\)[\s\S]*?requireOwner\(\);\s*if\(!live\(\)\)/);
   assert.match(service,/pointer\.move\(dx,dy,SystemClock\.elapsedRealtime\(\),data->report\(MOUSE,data\)\)/);
   assert.match(service,/newScheduledThreadPool\(2\)/);
   const terminate=service.slice(service.indexOf('private void terminate()'),service.indexOf('@Override public void destroy()'));

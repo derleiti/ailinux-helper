@@ -9,6 +9,7 @@ const dockerRuntime = require('./docker_runtime');
 const serviceRuntime = require('./service_runtime');
 const portableRuntime = require('./portable_runtime');
 const { DesktopLiveVision } = require('./live_vision');
+const { installBundledWeb } = require('./bundled_web');
 const bugReporter = require('./bug_reporter');
 const { installRestrictedDirectoryPolicy } = require('./file_picker_permissions');
 
@@ -178,7 +179,11 @@ function updateDeviceShare(patch = {}) {
     computerControlConfirmed = false;
     portableRuntime.stopPortalInput();
   }
-  if (Object.prototype.hasOwnProperty.call(patch, 'screenObserve') && patch.screenObserve !== true) liveVision?.revoke();
+  if (Object.prototype.hasOwnProperty.call(patch, 'screenObserve') && patch.screenObserve !== true) {
+    computerControlConfirmed = false;
+    portableRuntime.stopPortalInput();
+    liveVision?.revoke();
+  }
   saveDeviceShare();
   helperLog('share_profile_changed', { profile: publicShareProfile(), adapters: portableRuntime.capabilities() });
   rebuildTrayMenu();
@@ -265,12 +270,12 @@ function registerHelperIpc() {
       vision_observe: deviceShare.screenObserve,
       vision_stop: deviceShare.screenObserve,
       device_info: deviceShare.resourceAdvertise || deviceShare.systemObserve,
-      process_ops: (deviceShare.systemObserve || deviceShare.systemControl) && portableRuntime.capabilities().process,
-      service_ops: (deviceShare.systemObserve || deviceShare.systemControl) && portableRuntime.capabilities().services,
-      app_ops: deviceShare.systemControl && portableRuntime.capabilities().apps,
+      process_ops: (deviceShare.systemObserve || deviceShare.systemControl) && adapters.process,
+      service_ops: (deviceShare.systemObserve || deviceShare.systemControl) && adapters.services,
+      app_ops: deviceShare.systemControl && adapters.apps,
       device_control: deviceShare.systemControl,
-      window_ops: deviceShare.computerControl && portableRuntime.capabilities().windows,
-      computer_input: deviceShare.computerControl && portableRuntime.capabilities().input,
+      window_ops: deviceShare.computerControl && adapters.windows,
+      computer_input: deviceShare.computerControl && adapters.input,
       computer_click: false,
       computer_type: false,
       compute_execute: publicShareProfile().compute.advertise,
@@ -449,9 +454,22 @@ function registerHelperIpc() {
       computerControlConfirmed = true;
       helperLog('computer_control_confirmed', { adapter: portableRuntime.inputAdapter() });
     }
-    const payload = args && typeof args === 'object' ? args : {};
+    const payload = args && typeof args === 'object' ? { ...args } : {};
+    // The mapping is derived from local capture metadata, never trusted from
+    // remote tool arguments. A selected window/ambiguous monitor cannot drive
+    // global Wayland coordinates.
+    delete payload._portal_mapping;
+    if (portableRuntime.inputAdapter() === 'xdg-remote-desktop-portal') {
+      const mapping = deviceShare.screenObserve ? liveVision?.portalMapping() : null;
+      if (mapping) payload._portal_mapping = mapping;
+      if (['click','double_click','move','swipe'].includes(String(payload.action || '').toLowerCase()) && !mapping)
+        throw new Error('Wayland absolute input requires a fresh, uniquely identified locally selected monitor');
+    }
+    const dispatchedAt = Date.now();
     try {
       const result = await portableRuntime.computerInput(payload);
+      if (!deviceShare.computerControl || generation !== deviceSessionGeneration) throw new Error('device session changed during input; outcome unverified');
+      if (result && typeof result === 'object') { result.adapter_roundtrip_ms = Date.now() - dispatchedAt; result.outcome_verified = false; }
       helperLog('computer_input', { action: String(payload.action || ''), ok: result?.ok !== false, adapter: result?.adapter || portableRuntime.inputAdapter() });
       liveVision?.noteInteraction();
       return result;
@@ -463,6 +481,9 @@ function registerHelperIpc() {
   ipcMain.handle('ailinux-helper:ui-vision-select', async (event) => {
     assertTrustedIpc(event);
     if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
+    deviceSessionGeneration++;
+    computerControlConfirmed = false;
+    portableRuntime.stopPortalInput();
     liveVision.revoke();
     return liveVision.start({});
   });
@@ -476,6 +497,7 @@ function registerHelperIpc() {
   });
   ipcMain.handle('ailinux-helper:vision-start', async (event, args) => {
     assertTrustedIpc(event); if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
+    if (!liveVision.streamReady) throw new Error('Select and authorize a display locally before starting Live Vision');
     return liveVision.start(args && typeof args === 'object' ? args : {});
   });
   ipcMain.handle('ailinux-helper:vision-status', (event) => {
@@ -484,25 +506,31 @@ function registerHelperIpc() {
   });
   ipcMain.handle('ailinux-helper:vision-observe', async (event, args) => {
     assertTrustedIpc(event); if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
-    if (!liveVision.active) await liveVision.start({});
+    if (!liveVision.active || !liveVision.streamReady) throw new Error('Live Vision is stopped or unavailable; select or resume the display locally');
     const generation = liveVision.captureGeneration;
     const result = await liveVision.observe(args && typeof args === 'object' ? args : {});
     // A native scene is optional; do not make video sampling depend on AT-SPI.
     // Only explicit scene requests perform the bounded accessibility query.
     if (args?.include_scene === true) {
+      const sampledAt = Date.now();
       const scene = await portableRuntime.accessibilityScene();
       if (!deviceShare.screenObserve || !liveVision.active || generation !== liveVision.captureGeneration) throw new Error('display observation revoked');
-      result.scene = scene;
+      result.scene = { ...scene, sampled_at_ms: sampledAt, collection_ms: Date.now() - sampledAt };
+      result.scene_frame_skew_ms = typeof result.timestamp_ms === 'number' ? sampledAt - result.timestamp_ms : null;
+      result.scene_frame_synchronized = false;
     }
     return result;
   });
   ipcMain.handle('ailinux-helper:vision-stop', (event) => {
     assertTrustedIpc(event); if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
+    deviceSessionGeneration++;
+    computerControlConfirmed = false;
+    portableRuntime.stopPortalInput();
     return liveVision.stop();
   });
   ipcMain.handle('ailinux-helper:screenshot', async (event) => {
     assertTrustedIpc(event); if (!deviceShare.screenObserve) throw new Error('screen observation is not shared');
-    if (!liveVision.active) await liveVision.start({});
+    if (!liveVision.active || !liveVision.streamReady) throw new Error('Live Vision is stopped or unavailable; select or resume the display locally');
     return liveVision.screenshot();
   });
   ipcMain.handle('ailinux:shell-status', (event) => {
@@ -737,6 +765,11 @@ function installNativeContextMenu(webContents) {
 
 function createWindow() {
   const ses = session.fromPartition(SESSION_PARTITION);
+  installBundledWeb(ses, {
+    origin: ALLOWED_ORIGIN,
+    root: app.isPackaged ? path.join(process.resourcesPath, 'webmcp') : path.join(__dirname, '../web'),
+    version: app.getVersion(),
+  });
   configureSession(ses);
 
   window = new BrowserWindow({
@@ -829,6 +862,15 @@ if (!gotLock) {
     pendingDeepLink = acceptDeepLink(deepLinkFromArgv(process.argv)) || pendingDeepLink;
     loadDeviceShare();
     registerHelperIpc();
+    // Display topology changes invalidate cached capture geometry and any
+    // paired portal stream. New local selection is required.
+    const invalidateDisplayMapping = () => {
+      deviceSessionGeneration++;
+      computerControlConfirmed = false;
+      portableRuntime.stopPortalInput();
+      liveVision?.revoke();
+    };
+    for (const name of ['display-added','display-removed','display-metrics-changed']) screen.on(name, invalidateDisplayMapping);
     powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
     createWindow();
     if (!loomUnified) createTray();

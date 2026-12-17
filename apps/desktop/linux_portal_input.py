@@ -15,6 +15,7 @@ import uuid
 BUS_NAME = "org.freedesktop.portal.Desktop"
 OBJ_PATH = "/org/freedesktop/portal/desktop"
 IFACE = "org.freedesktop.portal.RemoteDesktop"
+SCREENCAST_IFACE = "org.freedesktop.portal.ScreenCast"
 REQUEST_IFACE = "org.freedesktop.portal.Request"
 SESSION_IFACE = "org.freedesktop.portal.Session"
 DEVICE_KEYBOARD = 1
@@ -33,6 +34,10 @@ KEYSYM = {
 # without connecting to a real desktop or requesting portal consent.
 dbus = GLib = bus = portal = None
 session_handle = None
+session_streams = []
+session_requested_screencast = False
+requested_mapping = None
+authorization_failed = False
 
 MODIFIERS = {
     "ctrl": 0xFFE3, "control": 0xFFE3, "control_l": 0xFFE3,
@@ -115,11 +120,15 @@ def token(prefix):
 
 def request_call(method, args, options, timeout=90):
     """Call an XDG portal request and synchronously await its Response signal."""
-    holder = {"done": False, "response": 2, "results": {}, "path": None}
+    # XDG Request paths can be derived before calling the method; do not
+    # consume a Response signal belonging to another request.
+    sender = bus.get_unique_name()[1:].replace(".", "_")
+    expected = "/org/freedesktop/portal/desktop/request/" + sender + "/" + str(options["handle_token"])
+    holder = {"done": False, "response": 2, "results": {}, "path": expected}
     loop = GLib.MainLoop()
 
     def on_response(response, results, path=None):
-        if holder["path"] and path and str(path) != holder["path"]:
+        if not path or str(path) != holder["path"]:
             return
         holder["done"] = True
         holder["response"] = int(response)
@@ -150,49 +159,114 @@ def request_call(method, args, options, timeout=90):
             raise PermissionError(f"portal request rejected: response={holder['response']}")
         return holder["results"]
     finally:
+        if not holder["done"]:
+            try:
+                dbus.Interface(bus.get_object(BUS_NAME, holder["path"]), REQUEST_IFACE).Close()
+            except Exception:
+                pass
         try:
             receiver.remove()
         except Exception:
             pass
 
 
+def close_session(handle):
+    if handle:
+        try:
+            dbus.Interface(bus.get_object(BUS_NAME, handle), SESSION_IFACE).Close()
+        except Exception:
+            pass
+
+
 def ensure_session():
-    global session_handle
+    global session_handle, session_streams, session_requested_screencast, authorization_failed
+    if authorization_failed:
+        raise PermissionError("portal session was rejected or lost; re-enable computer control locally")
     if session_handle:
-        return session_handle
-    result = request_call(
-        portal.CreateSession,
-        (),
-        dbus.Dictionary({
-            "handle_token": dbus.String(token("create")),
-            "session_handle_token": dbus.String(token("session")),
-        }, signature="sv"),
-        timeout=15,
-    )
-    handle = result.get("session_handle")
-    if not handle:
-        raise RuntimeError("portal did not return a session_handle")
-    session_handle = dbus.ObjectPath(str(handle))
-    request_call(
-        portal.SelectDevices,
-        (session_handle,),
-        dbus.Dictionary({
-            "handle_token": dbus.String(token("devices")),
-            "types": dbus.UInt32(DEVICE_KEYBOARD | DEVICE_POINTER),
-        }, signature="sv"),
-        timeout=15,
-    )
-    try:
-        request_call(
-            portal.Start,
-            (session_handle, dbus.String("")),
-            dbus.Dictionary({"handle_token": dbus.String(token("start"))}, signature="sv"),
-            timeout=120,
-        )
-    except Exception:
+        if requested_mapping is None or session_requested_screencast:
+            return session_handle
+        # A keyboard-only session cannot acquire a ScreenCast stream in place.
+        # Upgrade once, with a new explicit OS permission prompt. Never repeat
+        # a dispatched mutation or loop on a denied/mismatched stream.
+        close_session(session_handle)
         session_handle = None
+        session_streams = []
+    pending = None
+    try:
+        result = request_call(
+            portal.CreateSession, (),
+            dbus.Dictionary({
+                "handle_token": dbus.String(token("create")),
+                "session_handle_token": dbus.String(token("session")),
+            }, signature="sv"), timeout=15)
+        handle = result.get("session_handle")
+        if not handle:
+            raise RuntimeError("portal did not return a session_handle")
+        pending = dbus.ObjectPath(str(handle))
+        request_call(
+            portal.SelectDevices, (pending,),
+            dbus.Dictionary({"handle_token": dbus.String(token("devices")),
+                             "types": dbus.UInt32(DEVICE_KEYBOARD | DEVICE_POINTER)}, signature="sv"),
+            timeout=15)
+        if requested_mapping is not None:
+            # An authorized RemoteDesktop session can also select a monitor
+            # stream; the portal presents the combined permission to the user.
+            cast = dbus.Interface(bus.get_object(BUS_NAME, OBJ_PATH), SCREENCAST_IFACE)
+            request_call(cast.SelectSources, (pending,),
+                         dbus.Dictionary({"handle_token": dbus.String(token("sources")),
+                                          "types": dbus.UInt32(1),
+                                          "multiple": dbus.Boolean(False)}, signature="sv"), timeout=15)
+        started = request_call(
+            portal.Start, (pending, dbus.String("")),
+            dbus.Dictionary({"handle_token": dbus.String(token("start"))}, signature="sv"),
+            timeout=120)
+        devices = int(started.get("devices", 0))
+        if devices & (DEVICE_KEYBOARD | DEVICE_POINTER) != (DEVICE_KEYBOARD | DEVICE_POINTER):
+            raise PermissionError("portal did not grant both keyboard and pointer")
+        # Publish only a fully authorized session. A denied SelectDevices or
+        # Start must not leave a half-created global handle.
+        session_streams = list(started.get("streams", []))
+        session_requested_screencast = requested_mapping is not None
+        session_handle = pending
+        return session_handle
+    except BaseException:
+        close_session(pending)
+        session_handle = None
+        session_streams = []
+        session_requested_screencast = False
+        authorization_failed = True
         raise
-    return session_handle
+
+
+def mapping_point(mapping, streams, x, y):
+    """Match the separately locally selected capture to a portal monitor.
+    Only exact unique compositor geometry is accepted, never origin guesses."""
+    if not isinstance(mapping, dict):
+        raise ValueError("absolute input needs an unambiguous locally selected monitor")
+    try:
+        native = tuple(mapping["native_size"])
+        position = tuple(mapping["position"])
+        logical = tuple(mapping["logical_size"])
+        if len(native) != 2 or len(position) != 2 or len(logical) != 2:
+            raise ValueError("invalid monitor mapping")
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in native + position + logical):
+            raise ValueError("invalid monitor mapping")
+        if any(v <= 0 for v in native + logical) or not (0 <= x < native[0] and 0 <= y < native[1]):
+            raise ValueError("coordinate outside captured monitor")
+        matches = []
+        for stream, properties in streams:
+            if int(properties.get("source_type", 0)) != 1:
+                continue
+            if tuple(properties.get("position", ())) != position:
+                continue
+            size = tuple(properties.get("logical_size", properties.get("size", ())))
+            if size == logical:
+                matches.append(int(stream))
+        if len(matches) != 1:
+            raise ValueError("portal stream does not uniquely match the captured monitor; select display again locally")
+        return matches[0], float(x) * logical[0] / native[0], float(y) * logical[1] / native[1]
+    except (KeyError, TypeError, OverflowError) as error:
+        raise ValueError("invalid monitor mapping") from error
 
 
 def notify(method, *args, finish=False):
@@ -202,11 +276,13 @@ def notify(method, *args, finish=False):
 
 
 def pointer_to(x, y):
-    # RemoteDesktop without a ScreenCast stream exposes relative motion. Clamp
-    # to the top-left with an intentionally large negative delta, then move to
-    # the requested primary-display coordinate. Compositors clamp at edges.
-    notify(portal.NotifyPointerMotion, dbus.Double(-100000.0), dbus.Double(-100000.0))
-    notify(portal.NotifyPointerMotion, dbus.Double(float(x)), dbus.Double(float(y)))
+    # Validate geometry before opening a portal permission prompt.
+    if requested_mapping is None:
+        raise ValueError("absolute input unavailable until a monitor is selected locally")
+    handle = ensure_session()
+    stream, logical_x, logical_y = mapping_point(requested_mapping, session_streams, x, y)
+    portal.NotifyPointerMotionAbsolute(handle, dbus.Dictionary({}, signature="sv"),
+                                       dbus.UInt32(stream), dbus.Double(logical_x), dbus.Double(logical_y))
 
 
 def key_event(keysym, state, *, handle=None):
@@ -262,15 +338,21 @@ def drag_pointer(args):
     button = BTN.get(str(args.get("button") or "left").lower())
     if button is None:
         raise ValueError("invalid drag button")
+    # Validate both endpoints before pressing any button.
+    if requested_mapping is None:
+        raise ValueError("drag requires a locally selected monitor")
+    native = requested_mapping.get("native_size", ())
+    if len(native) != 2 or not (0 <= x < native[0] and 0 <= y < native[1] and 0 <= x2 < native[0] and 0 <= y2 < native[1]):
+        raise ValueError("drag coordinate outside captured monitor")
     pointer_to(x, y)
     handle = ensure_session()
     options = dbus.Dictionary({}, signature="sv")
     steps = max(1, min(30, duration // 20))
     try:
         portal.NotifyPointerButton(handle, options, dbus.Int32(button), dbus.UInt32(STATE_PRESSED))
-        # Use relative motion while held: never jump to the desktop origin.
-        for _ in range(steps):
-            portal.NotifyPointerMotion(handle, options, dbus.Double((x2 - x) / steps), dbus.Double((y2 - y) / steps))
+        # Use the same stream-local absolute mapping throughout the drag.
+        for index in range(1, steps + 1):
+            pointer_to(x + (x2 - x) * index / steps, y + (y2 - y) * index / steps)
             time.sleep(duration / steps / 1000)
     finally:
         # Release only on the already-authorized session, even on failure.
@@ -278,17 +360,26 @@ def drag_pointer(args):
 
 
 def handle(args):
+    global requested_mapping
+    # This descriptor is supplied by the trusted Electron broker, not by MCP.
+    requested_mapping = args.get("_portal_mapping")
     action = str(args.get("action") or "").lower()
     if action not in {"click", "double_click", "move", "scroll", "type", "key", "swipe"}:
         raise ValueError("unsupported input action")
     if action in {"move", "click", "double_click"}:
-        pointer_to(int(args.get("x") or 0), int(args.get("y") or 0))
+        pointer_to(drag_coordinate(args, "x"), drag_coordinate(args, "y"))
     if action in {"click", "double_click"}:
-        button = BTN.get(str(args.get("button") or "left").lower(), BTN["left"])
+        button = BTN.get(str(args.get("button") or "left").lower())
+        if button is None:
+            raise ValueError("invalid mouse button")
         count = 2 if action == "double_click" else 1
         for index in range(count):
-            notify(portal.NotifyPointerButton, dbus.Int32(button), dbus.UInt32(STATE_PRESSED))
-            notify(portal.NotifyPointerButton, dbus.Int32(button), dbus.UInt32(STATE_RELEASED))
+            handle = ensure_session()
+            options = dbus.Dictionary({}, signature="sv")
+            try:
+                portal.NotifyPointerButton(handle, options, dbus.Int32(button), dbus.UInt32(STATE_PRESSED))
+            finally:
+                portal.NotifyPointerButton(handle, options, dbus.Int32(button), dbus.UInt32(STATE_RELEASED))
             if index + 1 < count:
                 time.sleep(0.08)
     elif action == "scroll":
@@ -304,11 +395,12 @@ def handle(args):
         type_text(str(args.get("text") or "")[:65536])
     elif action == "key":
         send_keys(args.get("keys"))
-    return {"ok": True, "action": action, "adapter": "xdg-remote-desktop-portal"}
+    return {"ok": True, "action": action, "adapter": "xdg-remote-desktop-portal",
+            "input_dispatched": True, "outcome_verified": False}
 
 
 def main():
-    global dbus, GLib, bus, portal
+    global dbus, GLib, bus, portal, session_handle, session_streams, authorization_failed
     try:
         import dbus
         import dbus.mainloop.glib
@@ -339,13 +431,16 @@ def main():
             except Exception as exc:
                 if revoked:
                     break
+                if not isinstance(exc, ValueError):
+                    close_session(session_handle)
+                    session_handle = None
+                    session_streams = []
+                    authorization_failed = True
                 print(json.dumps({"id": req.get("id") if isinstance(req, dict) else None, "error": str(exc)}), flush=True)
     finally:
-        if session_handle:
-            try:
-                dbus.Interface(bus.get_object(BUS_NAME, session_handle), SESSION_IFACE).Close()
-            except Exception:
-                pass
+        close_session(session_handle)
+        session_handle = None
+        session_streams = []
     return 0
 
 

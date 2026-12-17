@@ -193,7 +193,7 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
         } finally {reports.unlock();}
     }
 
-    @Override public void mouseUp(int button) {
+    @Override public boolean mouseUp(int button) {
         QuestHidCommand.validateClick(button,1);
         reports.lock();
         try {
@@ -202,7 +202,9 @@ public final class QuestHidInputService extends IQuestHidInput.Stub {
             if(!live())throw new IllegalStateException("HID session inactive");
             if(pointer.held()!=0&&pointer.held()!=button)
                 throw new IllegalArgumentException("Release the held mouse button");
+            boolean reportNeeded = pointer.held()!=0;
             execute(()->pointer.up(button,data->report(MOUSE,data)));
+            return reportNeeded;
         } finally {reports.unlock();}
     }
 

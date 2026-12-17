@@ -1,39 +1,14 @@
 name: AILinux Helper
+# Candidate packages are explicit, immutable inputs to a later promotion.
+# Neither master pushes nor release tags may rebuild/replace accepted assets.
 on:
   workflow_dispatch:
-  push:
-    branches: [master]
-    tags: ['v*']
-    paths: ['apps/**', 'features/**', 'assets/**', 'release.json', 'scripts/generate-release-manifest.py', '.github/workflows/build.yml']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  prepare-release:
-    name: Prepare Helper release
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Create tagged draft release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" \
-              --repo "$GITHUB_REPOSITORY" \
-              --verify-tag \
-              --draft \
-              --title "AILinux Helper ${GITHUB_REF_NAME#v}" \
-              --notes "AILinux Helper ${GITHUB_REF_NAME#v}: global native vision/control, Android Accessibility input, typed desktop control, resilient workspace sharing, and isolated remote compute."
-      - name: Branch build only
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        run: echo "No release upload for branch build."
-
   desktop:
-    needs: prepare-release
     strategy:
       fail-fast: false
       matrix:
@@ -64,6 +39,16 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run ${{ matrix.script }} -- --publish never
+      - name: Checksum candidate desktop packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          shopt -s nullglob
+          files=( ${{ matrix.release_glob }} )
+          ((${#files[@]} > 0)) || { echo "No ${{ matrix.name }} packages produced" >&2; exit 1; }
+          checksum="SHA256SUMS-${{ matrix.name }}.txt"
+          if command -v sha256sum >/dev/null; then sha256sum "${files[@]}" | sort -k2 > "$checksum"; else shasum -a 256 "${files[@]}" | sort -k2 > "$checksum"; fi
       - name: Retain desktop packages for candidate verification
         uses: actions/upload-artifact@v7
         with:
@@ -74,33 +59,11 @@ jobs:
             apps/desktop/dist/*.exe
             apps/desktop/dist/*.dmg
             apps/desktop/dist/*.zip
+            apps/desktop/dist/SHA256SUMS-*.txt
           retention-days: 1
           if-no-files-found: error
-      - name: Upload desktop packages directly to tagged release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd dist
-          shopt -s nullglob
-          files=( ${{ matrix.release_glob }} )
-          ((${#files[@]} > 0)) || { echo "No ${{ matrix.name }} packages produced" >&2; exit 1; }
-          checksum="SHA256SUMS-${{ matrix.name }}.txt"
-          if command -v sha256sum >/dev/null; then sha256sum "${files[@]}" | sort -k2 > "$checksum"; else shasum -a 256 "${files[@]}" | sort -k2 > "$checksum"; fi
-          gh release upload "$GITHUB_REF_NAME" "${files[@]}" "$checksum" --repo "$GITHUB_REPOSITORY" --clobber
-
   android:
-    needs: prepare-release
     runs-on: ubuntu-24.04
-    outputs:
-      signing_available: ${{ steps.signing.outputs.available }}
-    env:
-      AILINUX_ANDROID_KEYSTORE_B64: ${{ secrets.AILINUX_ANDROID_KEYSTORE_B64 }}
-      AILINUX_ANDROID_STORE_PASSWORD: ${{ secrets.AILINUX_ANDROID_STORE_PASSWORD }}
-      AILINUX_ANDROID_KEY_ALIAS: ${{ secrets.AILINUX_ANDROID_KEY_ALIAS }}
-      AILINUX_ANDROID_KEY_PASSWORD: ${{ secrets.AILINUX_ANDROID_KEY_PASSWORD }}
     defaults:
       run:
         working-directory: apps/android
@@ -140,111 +103,10 @@ jobs:
             apps/android/tvapp/build/outputs/apk/debug/tvapp-debug.apk
           retention-days: 1
           if-no-files-found: error
-      - name: Upload Quest preview for on-device testing
+      - name: Retain Quest debug build (not a signed upgrade package)
         uses: actions/upload-artifact@v7
         with:
           name: ailinux-helper-quest-preview
           path: apps/android/questapp/build/outputs/apk/debug/questapp-debug.apk
           retention-days: 1
           if-no-files-found: error
-      - name: Detect production signing for tagged releases
-        id: signing
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          if [[ -n "$AILINUX_ANDROID_KEYSTORE_B64" && -n "$AILINUX_ANDROID_STORE_PASSWORD" && -n "$AILINUX_ANDROID_KEY_PASSWORD" ]]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "Production Android signing is delegated to the trusted AILinux release host."
-          fi
-      - name: Configure Android release signing
-        if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.available == 'true'
-        shell: bash
-        run: printf '%s' "$AILINUX_ANDROID_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/ailinux-release.jks"
-      - name: Build signed Android release APK
-        if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.available == 'true'
-        env:
-          AILINUX_ANDROID_KEYSTORE: ${{ runner.temp }}/ailinux-release.jks
-        run: ./gradlew --no-daemon :app:assembleRelease :tvapp:assembleRelease :questapp:assembleRelease
-      - name: Verify and upload signed Android APK
-        if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.available == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          AILINUX_ANDROID_KEYSTORE: ${{ runner.temp }}/ailinux-release.jks
-        shell: bash
-        run: |
-          set -euo pipefail
-          apk=app/build/outputs/apk/release/app-release.apk
-          tv_apk=tvapp/build/outputs/apk/release/tvapp-release.apk
-          quest_apk=questapp/build/outputs/apk/release/questapp-release.apk
-          test -s "$apk"
-          test -s "$tv_apk"
-          test -s "$quest_apk"
-          expected_alias="${AILINUX_ANDROID_KEY_ALIAS:-ailinux-workspace}"
-          expected_cert=$(keytool -exportcert -keystore "$AILINUX_ANDROID_KEYSTORE" -alias "$expected_alias" -storepass:env AILINUX_ANDROID_STORE_PASSWORD | sha256sum | cut -d' ' -f1)
-          apksigner="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/34.0.0/apksigner"
-          for file in "$apk" "$tv_apk" "$quest_apk"; do
-            actual_cert=$("$apksigner" verify --print-certs "$file" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-            test "$actual_cert" = "$expected_cert"
-          done
-          aapt="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/34.0.0/aapt"
-          base_version="${GITHUB_REF_NAME#v}"
-          apk_version() { "$aapt" dump badging "$1" | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p"; }
-          phone_version=$(apk_version "$apk")
-          tv_version=$(apk_version "$tv_apk")
-          quest_version=$(apk_version "$quest_apk")
-          test "$phone_version" = "$base_version"
-          test "$tv_version" = "$base_version"
-          test "$quest_version" = "$base_version"
-          out="AILinux-Helper-${phone_version}-android.apk"
-          tv_out="AILinux-Helper-${tv_version}-android-tv.apk"
-          quest_out="AILinux-Helper-${quest_version}-android-quest.apk"
-          cp "$apk" "$out"
-          cp "$tv_apk" "$tv_out"
-          cp "$quest_apk" "$quest_out"
-          sha256sum "$out" "$tv_out" "$quest_out" > SHA256SUMS-android.txt
-          gh release upload "$GITHUB_REF_NAME" "$out" "$tv_out" "$quest_out" SHA256SUMS-android.txt --repo "$GITHUB_REPOSITORY" --clobber
-
-  release-check:
-    name: Verify Helper release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [desktop, android]
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Verify required assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          assets=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-          printf '%s\n' "$assets"
-          version="${GITHUB_REF_NAME#v}"
-          escaped_version="${version//./\\.}"
-          for pattern in \
-            "^AILinux-Helper-${escaped_version}-linux-.*\.AppImage$" \
-            "^AILinux-Helper-${escaped_version}-linux-.*\.deb$" \
-            "^AILinux-Helper-${escaped_version}-win-.*\.exe$" \
-            "^AILinux-Helper-${escaped_version}-mac-.*\.dmg$" \
-            '^SHA256SUMS-linux\.txt$' \
-            '^SHA256SUMS-windows\.txt$' \
-            '^SHA256SUMS-macos\.txt$'; do
-            grep -Eq "$pattern" <<<"$assets" || { echo "missing release asset matching: $pattern" >&2; exit 1; }
-          done
-      - name: Verify CI-signed Android assets
-        if: needs.android.outputs.signing_available == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          assets=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-          version="${GITHUB_REF_NAME#v}"
-          escaped_version="${version//./\\.}"
-          grep -Eq "^AILinux-Helper-${escaped_version}-android\.apk$" <<<"$assets"
-          grep -Eq "^AILinux-Helper-${escaped_version}-android-tv\.apk$" <<<"$assets"
-          grep -Eq "^AILinux-Helper-${escaped_version}-android-quest\.apk$" <<<"$assets"
-          grep -Eq '^SHA256SUMS-android\.txt$' <<<"$assets"
-      - name: Keep release pending complete platform verification
-        run: echo "Desktop and available signed Android builds verified. The trusted release host must verify and attach the complete 17-artifact matrix before marking Latest."
