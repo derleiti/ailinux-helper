@@ -607,12 +607,22 @@ test('workspace handoff landing is externalized for strict MCP CSP', () => {
 
 test('android helper self-updates only from verified v1/mcp artifacts', () => {
   const updater = fs.readFileSync(path.join(__dirname, '../../android/app/src/main/java/me/ailinux/workspace/AutoUpdater.java'), 'utf8');
+  const editions = fs.readFileSync(path.join(__dirname, '../../android/app/src/main/java/me/ailinux/workspace/HelperEdition.java'), 'utf8');
   const appManifest = fs.readFileSync(path.join(__dirname, '../../android/app/src/main/AndroidManifest.xml'), 'utf8');
   const tvManifest = fs.readFileSync(path.join(__dirname, '../../android/tvapp/src/main/AndroidManifest.xml'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '../../android/app/src/main/java/me/ailinux/workspace/MainActivity.java'), 'utf8');
   const tv = fs.readFileSync(path.join(__dirname, '../../android/tvapp/src/main/java/me/ailinux/workspace/TVMainActivity.java'), 'utf8');
   assert.match(updater, /https:\/\/api\.ailinux\.me/);
-  assert.match(updater, /isTv\(activity\) \? "android-tv" : "android"/);
+  assert.match(updater, /CATALOG = BASE \+ "\/v1\/mcp\/helper\/releases"/);
+  assert.match(editions, /PHONE\("me\.ailinux\.workspace", "android", true\)/);
+  assert.match(editions, /TV\("me\.ailinux\.workspace\.tv", "android-tv", true\)/);
+  assert.match(editions, /QUEST\("me\.ailinux\.workspace\.quest", "android-quest", false\)/);
+  assert.match(editions, /if \(known\.packageName\.equals\(packageName\)\) return known;/);
+  assert.match(updater, /HelperEdition\.Edition edition = HelperEdition\.edition\(activity\.getPackageName\(\)\);\s*if \(edition == null \|\| !edition\.legacyCatalogUpdates\) return;\s*if \(!RUNNING\.compareAndSet/);
+  assert.match(updater, /catalog\.optJSONObject\(edition\.artifactKey\)/);
+  assert.match(updater, /downloadAndInstall\(activity, edition, latest, BASE \+ path, sha256, prefs\)/);
+  assert.match(updater, /new File\(dir, edition\.apkName\(version\)\)/);
+  assert.doesNotMatch(updater, /endsWith\("\.tv"\)|\bisTv\(/);
   assert.match(updater, /path\.startsWith\("\/v1\/mcp\/helper\/"\)/);
   assert.match(updater, /expectedSha\.equals\(sha256\(apk\)\)/);
   assert.match(updater, /FileProvider\.getUriForFile/);
