@@ -22,6 +22,20 @@ cd apps/android
 
 Release automation publishes `AILinux-Workspace-latest.apk` into `releases/android/` for the backend download route.
 
+## GitHub release selection foundation
+
+The shared offline candidate policy keeps official stable numeric tags (e.g. `v2.91.3`)
+separate from an explicitly selected `-test.N` snapshot (e.g. `v2.91.4-test.1`).
+It requires a known GitHub-sideload channel, exact application ID / APK asset,
+and a verified strictly newer per-edition `versionCode` supplied by the caller.
+It does not authorize an install; artifact bytes and Android package/signing
+identity require separate verification.
+
+This change does **not** make a GitHub request or enable snapshot/Quest updates on
+the device. The existing phone and TV catalogue calls remain unchanged; Quest
+continues to require manual updates. The current public assets are offline test
+fixtures, not hardcoded download targets.
+
 ## Live Vision frame semantics
 
 `frame_id` identifies successful captures; `scene_id` advances when the encoded

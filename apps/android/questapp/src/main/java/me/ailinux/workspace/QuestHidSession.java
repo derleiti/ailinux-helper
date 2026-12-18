@@ -13,6 +13,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -35,6 +36,7 @@ final class QuestHidSession {
     private volatile Session current;
     private final QuestHidLifetime.Connection connection = new QuestHidLifetime.Connection(SystemClock::elapsedRealtime);
     private volatile String detail = "Virtual HID disabled.";
+    private volatile RegistrationSnapshot lastRegistration = new RegistrationSnapshot();
     private long generation;
 
     QuestHidSession(Context context) {
@@ -93,6 +95,7 @@ final class QuestHidSession {
     private synchronized Session allocate(long consentEpoch) {
         if (current != null || !connection.matches(consentEpoch) || !eligible()) return null;
         Session s = new Session(++generation, consentEpoch);
+        lastRegistration = new RegistrationSnapshot();
         current = s;
         detail = "Registering temporary virtual mouse and keyboard…";
         BugReporter.log("quest_hid_state","local consent accepted; registering devices");
@@ -124,6 +127,9 @@ final class QuestHidSession {
                 .put("local_opt_in_required", true)
                 .put("readiness_blocker",blocker())
                 .put("local_status",active?"active":s==null?"inactive":"registering")
+                .put("device_registration", (s == null ? lastRegistration : s.registration).json(s != null))
+                .put("visible_mouse_effect_verified", false)
+                .put("visible_keyboard_effect_verified", false)
                 .put("status_detail",detail)
                 .put("session_lifetime", "while_connected")
                 .put("session_remaining_ms", active ? JSONObject.NULL : 0)
@@ -161,6 +167,7 @@ final class QuestHidSession {
                 String blocked=blocker();
                 String local=s!=null&&ready()?"Virtual HID active · "+Math.max(0,(SystemClock.elapsedRealtime()-s.startedAt)/1000L)
                         +" s · valid while this AI connection remains authorized. STOP HID to end."
+                        +"\nMouse registered: "+s.registration.mouseReady+" · Keyboard registered: "+s.registration.keyboardReady
                         +"\nMouse held: "+(s.heldButtons!=0?"yes (automatic release on timeout)":"no")
                         : detail+"\n"+(!blocked.isEmpty()?blocked:s==null?"Tap Allow HID control while connected.":"Waiting for virtual mouse and keyboard registration.");
                 label.setText(local+"\n"+WorkspaceService.questCapabilitySummary()
@@ -210,6 +217,7 @@ final class QuestHidSession {
         volatile IBinder binder;
         volatile boolean active;
         volatile int heldButtons;
+        volatile RegistrationSnapshot registration = new RegistrationSnapshot();
         boolean heartbeatPending;
         final Runnable timeout = () -> revoke(this, "HID registration timed out.");
         final Runnable tick = new Runnable() {
@@ -223,7 +231,7 @@ final class QuestHidSession {
                     worker.execute(() -> {
                         boolean ok = false;
                         try {
-                            ok = valid(Session.this) && devicesPresent(nonce)
+                            ok = valid(Session.this) && devicesPresent(Session.this)
                                     && remote != null && remote.heartbeat();
                             if(ok) {
                                 int previous=heldButtons;
@@ -269,7 +277,7 @@ final class QuestHidSession {
                         long end = SystemClock.elapsedRealtime() + 4000;
                         while (valid(this) && SystemClock.elapsedRealtime() < end) {
                             if (!remote.heartbeat()) break;
-                            if (devicesPresent(nonce)) { registered = true; break; }
+                            if (devicesPresent(this)) { registered = true; break; }
                             SystemClock.sleep(200);
                         }
                     }
@@ -306,17 +314,70 @@ final class QuestHidSession {
         }
     }
 
-    private static boolean devicesPresent(String nonce) {
-        boolean mouse = false, keyboard = false;
-        for (int id : InputDevice.getDeviceIds()) {
-            InputDevice device = InputDevice.getDevice(id);
-            if (device == null) continue;
-            if ((QuestHidInputService.MOUSE_PREFIX + nonce).equals(device.getName()))
-                mouse = device.supportsSource(InputDevice.SOURCE_MOUSE);
-            if ((QuestHidInputService.KEYBOARD_PREFIX + nonce).equals(device.getName()))
-                keyboard = device.supportsSource(InputDevice.SOURCE_KEYBOARD);
+    /** Sanitized inventory of this session's own two devices only.
+     * Android registration is not evidence that Horizon routed a report. */
+    private static final class RegistrationSnapshot {
+        final long sampledAt, elapsedMs;
+        final boolean mousePresent, keyboardPresent, mouseReady, keyboardReady, relativeAxes, wheelAxis, inventoryError;
+        final int mouseSources, keyboardSources;
+
+        RegistrationSnapshot() {
+            this(0, 0, false, false, false, false, false, false, false, 0, 0);
         }
-        return mouse && keyboard;
+
+        RegistrationSnapshot(long sampledAt, long elapsedMs, boolean mousePresent, boolean keyboardPresent,
+                             boolean mouseReady, boolean keyboardReady, boolean relativeAxes, boolean wheelAxis,
+                             boolean inventoryError, int mouseSources, int keyboardSources) {
+            this.sampledAt = sampledAt; this.elapsedMs = elapsedMs;
+            this.mousePresent = mousePresent; this.keyboardPresent = keyboardPresent;
+            this.mouseReady = mouseReady; this.keyboardReady = keyboardReady;
+            this.relativeAxes = relativeAxes; this.wheelAxis = wheelAxis;
+            this.inventoryError = inventoryError;
+            this.mouseSources = mouseSources; this.keyboardSources = keyboardSources;
+        }
+
+        JSONObject json(boolean currentSession) throws Exception {
+            return new JSONObject().put("current_session", currentSession)
+                    .put("sampled", sampledAt != 0)
+                    .put("sample_age_ms", sampledAt == 0 ? JSONObject.NULL : Math.max(0, SystemClock.elapsedRealtime() - sampledAt))
+                    .put("registration_observed_elapsed_ms", sampledAt == 0 ? JSONObject.NULL : elapsedMs)
+                    .put("inventory_error", inventoryError)
+                    .put("mouse", new JSONObject().put("present", mousePresent).put("source_mouse", mouseReady)
+                            .put("sources", mouseSources).put("relative_axes", relativeAxes).put("vertical_wheel_axis", wheelAxis))
+                    .put("keyboard", new JSONObject().put("present", keyboardPresent).put("source_keyboard", keyboardReady)
+                            .put("sources", keyboardSources));
+        }
+    }
+
+    private boolean devicesPresent(Session s) {
+        boolean mousePresent = false, keyboardPresent = false, mouse = false, keyboard = false;
+        boolean relative = false, wheel = false, failed = false;
+        int mouseSources = 0, keyboardSources = 0;
+        try {
+            for (int id : InputDevice.getDeviceIds()) {
+                InputDevice device = InputDevice.getDevice(id);
+                if (device == null) continue;
+                if ((QuestHidInputService.MOUSE_PREFIX + s.nonce).equals(device.getName())) {
+                    mousePresent = true;
+                    mouse = device.supportsSource(InputDevice.SOURCE_MOUSE);
+                    mouseSources = device.getSources();
+                    relative = device.getMotionRange(MotionEvent.AXIS_RELATIVE_X) != null
+                            && device.getMotionRange(MotionEvent.AXIS_RELATIVE_Y) != null;
+                    wheel = device.getMotionRange(MotionEvent.AXIS_VSCROLL) != null;
+                }
+                if ((QuestHidInputService.KEYBOARD_PREFIX + s.nonce).equals(device.getName())) {
+                    keyboardPresent = true;
+                    keyboard = device.supportsSource(InputDevice.SOURCE_KEYBOARD);
+                    keyboardSources = device.getSources();
+                }
+            }
+        } catch (RuntimeException error) { failed = true; }
+        long now = SystemClock.elapsedRealtime();
+        RegistrationSnapshot sampled = new RegistrationSnapshot(now, Math.max(0, now - s.startedAt),
+                mousePresent, keyboardPresent, mouse, keyboard, relative, wheel, failed, mouseSources, keyboardSources);
+        s.registration = sampled;
+        synchronized (this) { if (current == s) lastRegistration = sampled; }
+        return !failed && mouse && keyboard;
     }
 
     private static boolean supplied(JSONObject args, String key) {
@@ -352,6 +413,8 @@ final class QuestHidSession {
         IQuestHidInput remote = s.remote;
         if (remote == null || !valid(s) || !sessionActive.getAsBoolean())
             throw new IllegalStateException("Virtual HID grant changed");
+        long dispatchStarted = SystemClock.elapsedRealtime();
+        boolean reportSubmitted = true;
         switch (action) {
             case "move":
                 if (!supplied(args,"delta_x") && !supplied(args,"delta_y"))
@@ -366,7 +429,7 @@ final class QuestHidSession {
                 int heldButton=QuestHidCommand.button(args.optString("button","left"));
                 requireDispatch(s,sessionActive);
                 if("mouse_down".equals(action))remote.mouseDown(heldButton);
-                else remote.mouseUp(heldButton);
+                else reportSubmitted = remote.mouseUp(heldButton);
                 break;
             case "click": case "double_click":
                 int button = QuestHidCommand.button(args.optString("button","left"));
@@ -394,10 +457,13 @@ final class QuestHidSession {
             default:
                 throw new IllegalArgumentException("Unsupported Quest HID action: use move, click, double_click, scroll, key, mouse_down or mouse_up");
         }
+        long dispatchMs = SystemClock.elapsedRealtime() - dispatchStarted;
         s.heldButtons=remote.heldButtons();
-        BugReporter.log("quest_hid_input","action="+action+" submitted=true held_buttons="+s.heldButtons+" foreground_verified=false");
-        return new JSONObject().put("ok",true).put("input_submitted",true)
+        BugReporter.log("quest_hid_input","action="+action+" submitted="+reportSubmitted+" held_buttons="+s.heldButtons+" foreground_verified=false");
+        return new JSONObject().put("ok",true).put("input_submitted",reportSubmitted)
                 .put("backend","quest_shizuku_hid").put("action",action)
+                .put("hid_dispatch_ms",dispatchMs).put("report_submitted",reportSubmitted)
+                .put("visible_effect_verified",false)
                 .put("held_mouse_buttons",s.heldButtons)
                 .put("foreground_verified",false).put("next_observation","vision_observe");
     }

@@ -34,3 +34,13 @@ test('linux session detection prefers XDG_SESSION_TYPE and distinguishes X11/Way
   assert.equal(runtime.linuxSessionType({ DISPLAY: ':0' }, []), 'x11');
   assert.equal(runtime.linuxSessionType({}, []), 'unknown');
 });
+
+test('native Wayland and unknown sessions never fall back to xdotool', () => {
+  for (const session of ['wayland', 'unknown']) {
+    assert.equal(runtime.chooseLinuxInputAdapter(session, false, true), '');
+    assert.equal(runtime.chooseLinuxInputAdapter(session, true, true), 'xdg-remote-desktop-portal');
+  }
+  assert.equal(runtime.chooseLinuxInputAdapter('x11', true, true), 'xdotool');
+  assert.equal(runtime.chooseLinuxInputAdapter('x11', true, false), 'xdg-remote-desktop-portal');
+  assert.equal(runtime.chooseLinuxInputAdapter('x11', false, false), '');
+});

@@ -49,7 +49,8 @@ final class AutoUpdater {
     }
 
     private static void check(Activity activity, boolean force) {
-        if (!HelperEdition.allowsAutoUpdate(activity.getPackageName())) return;
+        HelperEdition.Edition edition = HelperEdition.edition(activity.getPackageName());
+        if (edition == null || !edition.legacyCatalogUpdates) return;
         if (!RUNNING.compareAndSet(false, true)) return;
         Request request = new Request.Builder().url(CATALOG).header("Cache-Control", "no-cache").build();
         HTTP.newCall(request).enqueue(new Callback() {
@@ -58,8 +59,7 @@ final class AutoUpdater {
                 try (Response r = response) {
                     if (!r.isSuccessful() || r.body() == null) return;
                     JSONObject catalog = new JSONObject(r.body().string());
-                    String platform = isTv(activity) ? "android-tv" : "android";
-                    JSONObject spec = catalog.optJSONObject(platform);
+                    JSONObject spec = catalog.optJSONObject(edition.artifactKey);
                     if (spec == null || !spec.optBoolean("available", false)) return;
                     String latest = spec.optString("version", "").trim();
                     String current = currentVersion(activity);
@@ -84,7 +84,7 @@ final class AutoUpdater {
                     long now = System.currentTimeMillis();
                     if (!force && latest.equals(prefs.getString(LAST_INSTALLER_VERSION, ""))
                             && now - prefs.getLong(LAST_INSTALLER_AT, 0L) < INSTALLER_RETRY_MS) return;
-                    downloadAndInstall(activity, latest, BASE + path, sha256, prefs);
+                    downloadAndInstall(activity, edition, latest, BASE + path, sha256, prefs);
                 } catch (Exception ignored) {
                 } finally {
                     RUNNING.set(false);
@@ -93,7 +93,8 @@ final class AutoUpdater {
         });
     }
 
-    private static void downloadAndInstall(Activity activity, String version, String url, String expectedSha,
+    private static void downloadAndInstall(Activity activity, HelperEdition.Edition edition,
+                                           String version, String url, String expectedSha,
                                            SharedPreferences prefs) {
         if (!url.startsWith(BASE + "/v1/mcp/helper/")) return;
         Request request = new Request.Builder().url(url).build();
@@ -105,7 +106,7 @@ final class AutoUpdater {
                     if (!r.isSuccessful() || body == null) return;
                     File dir = new File(activity.getCacheDir(), "updates");
                     if (!dir.isDirectory() && !dir.mkdirs()) return;
-                    File apk = new File(dir, "AILinux-Helper-" + version + (isTv(activity) ? "-android-tv.apk" : "-android.apk"));
+                    File apk = new File(dir, edition.apkName(version));
                     try (FileOutputStream out = new FileOutputStream(apk)) {
                         byte[] buffer = new byte[64 * 1024];
                         int read;
@@ -131,8 +132,6 @@ final class AutoUpdater {
             activity.startActivity(install);
         } catch (Exception ignored) { }
     }
-
-    private static boolean isTv(Activity activity) { return activity.getPackageName().endsWith(".tv"); }
 
     private static String currentVersion(Activity activity) {
         try {

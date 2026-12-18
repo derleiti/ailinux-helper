@@ -2,9 +2,18 @@
 
 const { BrowserWindow, session } = require('electron');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 
 const CAPTURE_PARTITION = 'persist:ailinux-live-vision';
+
+function captureErrorMessage(error, stage) {
+  const name = typeof error?.name === 'string' ? error.name.slice(0, 80) : '';
+  const message = (typeof error?.message === 'string' ? error.message :
+    typeof error === 'string' ? error : '').slice(0, 400);
+  const detail = message && message !== '[object Object]' ? message : 'renderer returned no usable error detail';
+  return stage + ': ' + (name && name !== 'Error' ? name + ': ' : '') + detail;
+}
 
 /** Low-bandwidth latest-frame cache shared by Linux, Windows and macOS Electron helpers.
  *
@@ -33,6 +42,8 @@ class DesktopLiveVision {
     this.lastError = '';
     this.captureErrors = 0;
     this.captureGeneration = 0;
+    this.captureEpoch = randomUUID();
+    this.captureStage = 'idle';
     this.config = { maxEdge: 960, quality: 48, idleFps: 2, activeFps: 10 };
   }
 
@@ -57,17 +68,14 @@ class DesktopLiveVision {
     this.configure(args);
     this.active = true;
     this.lastError = '';
+    this.captureStage = 'starting';
     this.boostUntil = Date.now() + 1600;
     try {
       const frame = await this._capture();
       if (!frame || generation !== this.captureGeneration || !this.active)
         throw new Error('display selection changed or produced no frame');
     } catch (error) {
-      if (generation === this.captureGeneration) {
-        this.active = false;
-        this.lastError = String(error?.message || error);
-        this._event('capture_error', { error: this.lastError });
-      }
+      if (generation === this.captureGeneration && this.active) this._failCapture(generation, error);
       throw error;
     }
     if (generation !== this.captureGeneration) throw new Error('display grant revoked during capture start');
@@ -88,6 +96,8 @@ class DesktopLiveVision {
 
   revoke() {
     this.captureGeneration++;
+    this.captureEpoch = randomUUID();
+    this.captureStage = 'revoked';
     this.capturePromise = null;
     this.captureBusy = false;
     this.stop();
@@ -120,13 +130,30 @@ class DesktopLiveVision {
       reason: 'geometry match only; pointer mapping requires hardware verification' };
   }
 
+  portalMapping() {
+    const frame = this.frame;
+    if (!this.active || !this.streamReady || !frame || frame.capture_surface !== 'monitor' ||
+        Date.now() - frame.timestamp_ms > 1500) return null;
+    const candidate = this.displayMapping();
+    const bounds = candidate.logical_bounds;
+    if (!candidate.candidate_display_id || !bounds ||
+        ![bounds.x,bounds.y,bounds.width,bounds.height,frame.native_width,frame.native_height].every(Number.isInteger) ||
+        bounds.width <= 0 || bounds.height <= 0) return null;
+    return { position: [bounds.x,bounds.y], logical_size: [bounds.width,bounds.height],
+      native_size: [frame.native_width,frame.native_height] };
+  }
+
   status() {
     const now = Date.now();
     const primary = this.screen.getPrimaryDisplay();
     return {
       ok: true,
       active: this.active,
-      capture_ready: Boolean(this.frame),
+      capture_ready: Boolean(this.active && this.streamReady && this.frame),
+      capture_epoch: this.captureEpoch,
+      capture_stage: this.captureStage,
+      capture_latency_ms: this.frame?.capture_latency_ms ?? null,
+      jpeg_bytes: this.frame?.jpeg_bytes ?? null,
       frame_id: this.frameId,
       scene_id: this.sceneId,
       frame_age_ms: this.frame ? Math.max(0, now - this.frame.timestamp_ms) : null,
@@ -146,6 +173,7 @@ class DesktopLiveVision {
       last_error: this.lastError || '',
       capture_errors: this.captureErrors,
       display_mapping: this.displayMapping(),
+      portal_mapping_candidate: Boolean(this.portalMapping()),
       scene: { available: false, adapter: process.platform, reason: process.platform === 'linux' ? 'request computer_observe for an optional AT-SPI scene' : 'native accessibility adapter unavailable' },
     };
   }
@@ -193,10 +221,7 @@ class DesktopLiveVision {
         // Never hammer the desktop portal after a revoked/cancelled capture.
         // The old implementation swallowed the error and scheduled another
         // getSources() immediately, creating the observed chooser loop.
-        if (generation !== this.captureGeneration) return;
-        this.lastError = String(error?.message || error);
-        this.active = false;
-        this._event('capture_error', { error: this.lastError, stopped: true });
+        if (generation === this.captureGeneration && this.active) this._failCapture(generation, error);
         return;
       }
       if (generation === this.captureGeneration) this._schedule();
@@ -216,7 +241,7 @@ class DesktopLiveVision {
         });
         callback(sources.length ? { video: sources[0] } : {});
       } catch (error) {
-        this._event('capture_source_error', { error: String(error?.message || error) });
+        this._event('capture_source_error', { error: captureErrorMessage(error, 'source_picker'), epoch: this.captureEpoch });
         callback({});
       }
     // Electron documents useSystemPicker as a native macOS picker. On Linux,
@@ -228,6 +253,10 @@ class DesktopLiveVision {
 
   async _ensureCaptureStream(generation) {
     if (this.captureWindow && !this.captureWindow.isDestroyed() && this.streamReady) return;
+    this.captureStage = 'source_picker';
+    this.captureEpoch = randomUUID();
+    this.frame = null;
+    this.lastHash = '';
     this._configureCaptureSession();
     if (this.captureWindow && !this.captureWindow.isDestroyed()) {
       try { this.captureWindow.destroy(); } catch {}
@@ -253,7 +282,7 @@ class DesktopLiveVision {
     });
     await capture.loadFile(path.join(__dirname, 'capture.html'));
     if (generation !== this.captureGeneration || capture !== this.captureWindow) throw new Error('display grant revoked');
-    const meta = await capture.webContents.executeJavaScript(`(async () => {
+    const meta = await capture.webContents.executeJavaScript(`(async () => { try {
       if (window.__ailinuxStream && window.__ailinuxStream.getVideoTracks().some(t => t.readyState === 'live')) {
         const v = document.getElementById('v');
         return { width: v.videoWidth || 0, height: v.videoHeight || 0, reused: true };
@@ -271,10 +300,11 @@ class DesktopLiveVision {
       const track = stream.getVideoTracks()[0];
       track?.addEventListener('ended', () => { window.__ailinuxStreamEnded = true; });
       return { width: v.videoWidth || 0, height: v.videoHeight || 0, reused: false };
-    })()`, true);
+    } catch (e) { return { capture_error: { name: String(e?.name || 'Error'), message: String(e?.message || 'capture failed') } }; } })()`, true);
     if (generation !== this.captureGeneration || capture !== this.captureWindow) throw new Error('display grant revoked');
+    if (meta?.capture_error) throw new Error(captureErrorMessage(meta.capture_error, 'getDisplayMedia'));
     this.streamReady = true;
-    this._event('capture_stream_ready', meta || {});
+    this._event('capture_stream_ready', { width: meta?.width, height: meta?.height, epoch: this.captureEpoch });
   }
 
   _capture() {
@@ -290,14 +320,29 @@ class DesktopLiveVision {
     return task;
   }
 
+  _failCapture(generation, error) {
+    if (generation !== this.captureGeneration) return;
+    this.streamReady = false;
+    this.captureErrors += 1;
+    this.lastError = captureErrorMessage(error, this.captureStage);
+    this.active = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.frame = null;
+    this.lastHash = '';
+    this._event('capture_error', { error: this.lastError, epoch: this.captureEpoch, stopped: true });
+  }
+
   async _captureFrame(generation) {
+    const started = performance.now();
     try {
       await this._ensureCaptureStream(generation);
       if (generation !== this.captureGeneration) throw new Error('display grant revoked');
       if (!this.captureWindow || this.captureWindow.isDestroyed()) throw new Error('capture renderer unavailable');
+      this.captureStage = 'frame_capture';
       const maxEdge = this.config.maxEdge;
       const quality = this.config.quality / 100;
-      const raw = await this.captureWindow.webContents.executeJavaScript(`(() => {
+      const raw = await this.captureWindow.webContents.executeJavaScript(`(() => { try {
         const stream = window.__ailinuxStream;
         const v = document.getElementById('v');
         if (!stream || window.__ailinuxStreamEnded || !stream.getVideoTracks().some(t => t.readyState === 'live')) {
@@ -312,9 +357,11 @@ class DesktopLiveVision {
         c.width = width; c.height = height;
         const ctx = c.getContext('2d', { alpha: false });
         ctx.drawImage(v, 0, 0, width, height);
-        return { data: c.toDataURL('image/jpeg', ${quality}), width, height, native_width: nw, native_height: nh };
-      })()`, true);
+        return { data: c.toDataURL('image/jpeg', ${quality}), width, height, native_width: nw, native_height: nh,
+          capture_surface: stream.getVideoTracks()[0]?.getSettings()?.displaySurface || 'unknown' };
+      } catch (e) { return { capture_error: { name: String(e?.name || 'Error'), message: String(e?.message || 'frame capture failed') } }; } })()`, true);
       if (generation !== this.captureGeneration) throw new Error('display grant revoked');
+      if (raw?.capture_error) throw new Error(captureErrorMessage(raw.capture_error, 'renderer_frame'));
       const data = String(raw?.data || '').replace(/^data:image\/jpeg;base64,/, '');
       if (!data) throw new Error('screen capture produced no JPEG data');
       const jpeg = Buffer.from(data, 'base64');
@@ -324,6 +371,7 @@ class DesktopLiveVision {
       if (hash !== this.lastHash) this.sceneId += 1;
       this.lastHash = hash;
       this.lastError = '';
+      this.captureStage = 'ready';
       this.frame = {
         ok: true,
         mime: 'image/jpeg',
@@ -332,7 +380,10 @@ class DesktopLiveVision {
         height: Number(raw.height) || 0,
         native_width: Number(raw.native_width) || 0,
         native_height: Number(raw.native_height) || 0,
-        capture_surface: String(raw.capture_surface || "unknown"),
+        capture_surface: String(raw.capture_surface || 'unknown'),
+        capture_epoch: this.captureEpoch,
+        capture_latency_ms: Math.round(performance.now() - started),
+        jpeg_bytes: jpeg.length,
         frame_id: this.frameId,
         scene_id: this.sceneId,
         timestamp_ms: Date.now(),
@@ -342,15 +393,11 @@ class DesktopLiveVision {
       };
       return this.frame;
     } catch (error) {
-      if (generation === this.captureGeneration) {
-        this.streamReady = false;
-        this.captureErrors += 1;
-        this.lastError = String(error?.message || error);
-      }
-      throw error;
+      this._failCapture(generation, error);
+      throw new Error(captureErrorMessage(error, this.captureStage));
     }
   }
 
 }
 
-module.exports = { DesktopLiveVision };
+module.exports = { DesktopLiveVision, captureErrorMessage };

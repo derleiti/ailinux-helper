@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.content.Intent;
 import android.os.Build;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.app.KeyguardManager;
 import android.media.AudioManager;
 import android.content.Context;
@@ -26,8 +27,8 @@ import java.util.concurrent.TimeUnit;
 public final class DeviceControlService extends AccessibilityService {
     private static volatile DeviceControlService active;
     private static volatile long accessibilityEventId = 0L;
-    // Window/tree mutations, not focus-only events, invalidate semantic targets.
-    private static volatile long sceneRevision = 0L;
+    // Use a process-specific starting revision so IDs cannot survive a helper restart.
+    private static final ActiveSceneRevision sceneRevision = new ActiveSceneRevision(new java.security.SecureRandom().nextLong() & ((1L << 48) - 1));
     private AccessibilityNodeInfo navigationAccessibilityTarget;
 
 
@@ -639,40 +640,74 @@ public final class DeviceControlService extends AccessibilityService {
 
     static long currentEventId() { return accessibilityEventId; }
 
-    static JSONObject sceneAfterInteraction(long previousEventId, long maxWaitMs) throws Exception {
+    static long currentSceneRevision() {
+        DeviceControlService service = active;
+        if (service != null) {
+            AccessibilityNodeInfo root = service.getRootInActiveWindow();
+            if (root != null) {
+                try { return sceneRevision.observe(root.getWindowId(), String.valueOf(root.getPackageName())); }
+                finally { root.recycle(); }
+            }
+        }
+        // Losing the active window invalidates old target IDs.
+        sceneRevision.observe(-1, "");
+        return sceneRevision.current();
+    }
+
+    static JSONObject sceneAfterInteraction(long previousRevision, long maxWaitMs) throws Exception {
         long wait = Math.max(0L, Math.min(500L, maxWaitMs));
-        long deadline = System.currentTimeMillis() + wait;
-        long lastSeen = accessibilityEventId;
-        long stableSince = System.currentTimeMillis();
-        while (System.currentTimeMillis() < deadline) {
-            long current = accessibilityEventId;
+        long started = SystemClock.elapsedRealtime();
+        long deadline = started + wait;
+        long lastSeen = sceneRevision.current();
+        long stableSince = started;
+        boolean quietAfterChange = false;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            long now = SystemClock.elapsedRealtime();
+            long current = sceneRevision.current();
             if (current != lastSeen) {
                 lastSeen = current;
-                stableSince = System.currentTimeMillis();
+                stableSince = now;
             }
-            if (current != previousEventId && System.currentTimeMillis() - stableSince >= 35L) break;
-            Thread.sleep(10L);
+            if (current != previousRevision && now - stableSince >= 65L) {
+                quietAfterChange = true;
+                break;
+            }
+            Thread.sleep(Math.min(15L, Math.max(1L, deadline - now)));
         }
-        return scene();
+        JSONObject observed = scene();
+        long revision = observed.optLong("scene_revision", -1L);
+        boolean changed = revision >= 0 && revision != previousRevision;
+        boolean coherent = observed.optBoolean("active_window", false) && !observed.optBoolean("scene_changed", true);
+        String status = !coherent ? "unavailable_or_changing"
+                : !changed ? "no_relevant_change_observed"
+                : quietAfterChange && revision == lastSeen ? "change_observed_quiet"
+                : "change_observed_pending";
+        return observed.put("before_scene_revision", previousRevision)
+                .put("observation_wait_ms", SystemClock.elapsedRealtime() - started)
+                .put("observation_status", status)
+                .put("outcome_verified", false);
     }
 
     static JSONObject scene() throws Exception {
         DeviceControlService service = active;
-        JSONObject out = new JSONObject().put("available", service != null).put("event_id", accessibilityEventId);
+        long sampled = SystemClock.elapsedRealtime();
+        JSONObject out = new JSONObject().put("available", service != null).put("event_id", accessibilityEventId)
+                .put("sampled_at_ms", System.currentTimeMillis());
         if (service == null) return out;
         JSONObject display = screenState(service);
         out.put("interactive", display.optBoolean("interactive", true));
         out.put("keyguard_locked", display.optBoolean("keyguard_locked", false));
         AccessibilityNodeInfo root = service.getRootInActiveWindow();
-        if (root == null) return out.put("active_window", false);
+        if (root == null) { sceneRevision.observe(-1, ""); return out.put("active_window", false); }
         try {
             CharSequence pkg = root.getPackageName();
             out.put("active_window", true).put("package", pkg == null ? "" : pkg.toString());
-            long revision = sceneRevision;
+            long revision = sceneRevision.observe(root.getWindowId(), String.valueOf(root.getPackageName()));
             JSONArray elements = new JSONArray();
             collectScene(root, "0", null, elements, 0, 220, revision);
             return out.put("elements", elements).put("count", elements.length())
-                    .put("scene_revision", revision).put("scene_changed", revision != sceneRevision);
+                    .put("scene_revision", revision).put("scene_changed", revision != sceneRevision.current())
+                    .put("collection_ms", SystemClock.elapsedRealtime() - sampled);
         } finally {
             root.recycle();
         }
@@ -689,8 +724,8 @@ public final class DeviceControlService extends AccessibilityService {
         try { viewId = node.getViewIdResourceName(); } catch (Exception ignored) { }
         boolean meaningful = node.isClickable() || node.isEditable() || node.isScrollable() || node.isFocusable() ||
                 (text != null && text.length() > 0) || (desc != null && desc.length() > 0);
-        String identity = nodeIdentity(node, path, revision);
-        if (meaningful) {
+        String identity = nodeIdentity(node, path, revision, parentId);
+        if (meaningful && node.isVisibleToUser() && !bounds.isEmpty()) {
             JSONObject item = new JSONObject()
                     .put("target_id", identity)
                     .put("parent_target_id", parentId == null ? JSONObject.NULL : parentId)
@@ -718,29 +753,47 @@ public final class DeviceControlService extends AccessibilityService {
         }
     }
 
-    private static String nodeIdentity(AccessibilityNodeInfo node, String path, long revision) {
+    private static String nodeIdentity(AccessibilityNodeInfo node, String path, long revision, String parentId) {
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         return SceneTargetIdentity.create(path, revision, String.valueOf(node.getWindowId()),
                 String.valueOf(node.getPackageName()), String.valueOf(node.getViewIdResourceName()),
                 String.valueOf(node.getClassName()), node.isPassword() ? "" : String.valueOf(node.getText()),
-                String.valueOf(node.getContentDescription()), bounds.flattenToString());
+                String.valueOf(node.getContentDescription()), bounds.flattenToString(),
+                String.valueOf(parentId), String.valueOf(node.isEnabled()), String.valueOf(node.isVisibleToUser()),
+                String.valueOf(node.isChecked()), String.valueOf(node.isSelected()), String.valueOf(node.getChildCount()));
     }
 
     private static AccessibilityNodeInfo resolveVerifiedTarget(AccessibilityNodeInfo root, String targetId) {
-        long revision = sceneRevision;
+        long revision = sceneRevision.observe(root.getWindowId(), String.valueOf(root.getPackageName()));
         String path = SceneTargetIdentity.pathForRevision(targetId, revision);
-        AccessibilityNodeInfo target = resolvePath(root, path);
-        if (target == null) throw new IllegalStateException("target is no longer present; observe the current scene again");
-        Rect bounds = new Rect();
-        target.getBoundsInScreen(bounds);
-        boolean valid = target.isEnabled() && target.isVisibleToUser() && !bounds.isEmpty()
-                && targetId.equals(nodeIdentity(target, path, revision)) && sceneRevision == revision;
-        if (!valid) {
-            if (target != root) target.recycle();
-            throw new IllegalStateException("target identity changed or is not visible; observe the current scene again");
+        String[] parts = path.split("\\.");
+        AccessibilityNodeInfo current = root;
+        boolean accepted = false;
+        try {
+            String prefix = "0";
+            String identity = nodeIdentity(root, prefix, revision, null);
+            for (int i = 1; i < parts.length; i++) {
+                int index = Integer.parseInt(parts[i]);
+                if (index >= current.getChildCount())
+                    throw new IllegalStateException("target path changed; observe current scene");
+                AccessibilityNodeInfo child = current.getChild(index);
+                if (child == null) throw new IllegalStateException("target path changed; observe current scene");
+                if (current != root) current.recycle();
+                current = child;
+                prefix += "." + index;
+                identity = nodeIdentity(current, prefix, revision, identity);
+            }
+            Rect bounds = new Rect();
+            current.getBoundsInScreen(bounds);
+            if (!current.isEnabled() || !current.isVisibleToUser() || bounds.isEmpty()
+                    || !targetId.equals(identity) || sceneRevision.current() != revision)
+                throw new IllegalStateException("target identity changed or is not visible; observe the current scene again");
+            accepted = true;
+            return current;
+        } finally {
+            if (!accepted && current != root) current.recycle();
         }
-        return target;
     }
 
     private JSONObject invokeTarget(String targetId) throws Exception {
@@ -806,6 +859,13 @@ public final class DeviceControlService extends AccessibilityService {
         if (isForegroundPackage(expectedPackage)) {
             return new JSONObject().put("ok", true).put("foreground", true).put("method", "already_foreground");
         }
+        android.content.pm.ResolveInfo home = service.getPackageManager().resolveActivity(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+        if (home == null || home.activityInfo == null || home.activityInfo.packageName == null
+                || "android".equals(home.activityInfo.packageName))
+            throw new IllegalStateException("no unambiguous default HOME launcher available");
+        String launcherPackage = home.activityInfo.packageName;
         if (!service.performGlobalAction(GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS))
             throw new IllegalStateException("Android launcher rejected the all-apps accessibility action");
         Thread.sleep(450);
@@ -813,21 +873,33 @@ public final class DeviceControlService extends AccessibilityService {
         AccessibilityNodeInfo root = service.getRootInActiveWindow();
         if (root == null) throw new IllegalStateException("launcher app drawer has no accessibility window");
         try {
+            requireLauncherPackage(root, launcherPackage);
             AccessibilityNodeInfo target = findClickableText(root, label);
             if (target == null) {
                 AccessibilityNodeInfo search = findEditable(root);
                 if (search == null) throw new IllegalStateException("launcher app drawer exposes no searchable accessibility field");
-                Bundle text = new Bundle();
-                text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, label);
-                if (!search.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text))
-                    throw new IllegalStateException("launcher search field rejected app name");
+                try {
+                    requireLauncherPackage(search, launcherPackage);
+                    if (!isForegroundPackage(launcherPackage))
+                        throw new IllegalStateException("launcher foreground changed before search");
+                    Bundle text = new Bundle();
+                    text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, label);
+                    if (!search.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text))
+                        throw new IllegalStateException("launcher search field rejected app name");
+                } finally { if (search != root) search.recycle(); }
                 Thread.sleep(450);
                 AccessibilityNodeInfo filtered = service.getRootInActiveWindow();
                 if (filtered == null) throw new IllegalStateException("launcher search results are unavailable");
-                try { target = findClickableText(filtered, label); } finally { filtered.recycle(); }
+                try {
+                    requireLauncherPackage(filtered, launcherPackage);
+                    target = findClickableText(filtered, label);
+                } finally { filtered.recycle(); }
             }
             if (target == null) throw new IllegalStateException("launcher has no unique exact app label: " + label);
             try {
+                requireLauncherPackage(target, launcherPackage);
+                if (!isForegroundPackage(launcherPackage))
+                    throw new IllegalStateException("launcher foreground changed before selection");
                 if (!clickNodeOrParent(target)) throw new IllegalStateException("launcher could not click app: " + label);
             } finally { target.recycle(); }
         } finally {
@@ -846,12 +918,19 @@ public final class DeviceControlService extends AccessibilityService {
         throw new IllegalStateException("launcher opened app but foreground verification failed: " + expectedPackage);
     }
 
+    private static void requireLauncherPackage(AccessibilityNodeInfo node, String expected) {
+        if (node == null || node.getPackageName() == null || !expected.contentEquals(node.getPackageName()))
+            throw new IllegalStateException("all-apps fallback did not reach the resolved HOME launcher; local navigation required");
+    }
+
     private static AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node) {
         if (node == null) return null;
-        if (node.isEditable()) return node;
+        if (node.isEditable() && node.isEnabled() && node.isVisibleToUser() && !node.isPassword()) return node;
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
             AccessibilityNodeInfo found = findEditable(child);
+            if (found != child) child.recycle();
             if (found != null) return found;
         }
         return null;
@@ -923,20 +1002,26 @@ public final class DeviceControlService extends AccessibilityService {
         } catch (Exception ignored) { }
     }
 
-    @Override protected void onServiceConnected() { sceneRevision++; active = this; rebindWorkspaceShare(); }
+    @Override protected void onServiceConnected() { sceneRevision.reset(); active = this; rebindWorkspaceShare(); }
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         accessibilityEventId++;
         switch (event.getEventType()) {
             case AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED:
             case AccessibilityEvent.TYPE_WINDOWS_CHANGED:
+                // Observe actual active window, not the package that merely sent
+                // a notification/window event. A real foreground transition
+                // still invalidates IDs even if no remote observation occurs.
+                currentSceneRevision();
+                sceneRevision.mutation(event.getWindowId(), event.getPackageName() == null ? null : event.getPackageName().toString());
+                break;
             case AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED:
             case AccessibilityEvent.TYPE_VIEW_SCROLLED:
             case AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED:
-                sceneRevision++;
+                sceneRevision.mutation(event.getWindowId(), event.getPackageName() == null ? null : event.getPackageName().toString());
                 break;
             default: break;
         }
     }
     @Override public void onInterrupt() { }
-    @Override public void onDestroy() { clearNavigationTarget(); if (active == this) active = null; rebindWorkspaceShare(); super.onDestroy(); }
+    @Override public void onDestroy() { clearNavigationTarget(); if (active == this) { sceneRevision.reset(); active = null; } rebindWorkspaceShare(); super.onDestroy(); }
 }
